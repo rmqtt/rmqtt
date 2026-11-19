@@ -16,7 +16,7 @@ all-features = true
 
 [features]
 default = []
-tls = ["rustls", "tokio-rustls", "x509-parser"]
+tls = ["rustls", "tokio-rustls", "x509-parser", "sha2"]
 ws = ["tokio-tungstenite"]
 quic = ["tls"]
 
@@ -35,6 +35,7 @@ nonzero_ext.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 proxy-protocol = { workspace = true }
+sha2 = { workspace = true, optional = true }
 quinn = { workspace = true }
 
 [dependencies.x509-parser]

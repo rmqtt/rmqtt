@@ -32,12 +32,14 @@ use tokio::sync::RwLock;
 
 use rmqtt::{
     acl::{AuthInfo, Rule},
+    codec::cert::CertInfo,
     codec::v5::SubscribeAckReason,
     context::ServerContext,
     hook::{Handler, HookResult, Parameter, Register, ReturnType, Type},
     macros::Plugin,
     plugin::{PackageInfo, Plugin},
     register,
+    session::Session,
     types::{
         AuthResult, ConnectInfo, DashMap, Disconnect, Id, Message, Password, PublishAclResult, Reason,
         SubscribeAclResult, Superuser, TimestampMillis, TopicName,
@@ -368,17 +370,28 @@ impl AuthHandler {
         password: Option<&Password>,
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
+        cert: Option<&CertInfo>,
     ) -> Result<()> {
         let password =
             if let Some(p) = password { ByteString::try_from(p.clone())? } else { ByteString::default() };
         let client_id = id.client_id.as_ref();
         let username = id.username.as_ref().map(|n| n.as_ref()).unwrap_or("");
         let remote_addr = id.remote_addr.map(|addr| addr.ip().to_string()).unwrap_or_default();
+        // Certificate placeholders resolve to an empty string when the
+        // connection did not present a client certificate, the listener does
+        // not collect certificate info, or the field is absent from the
+        // certificate - the same way %A and %t do when there is no ACL type.
+        let cert_common_name = cert.and_then(|c| c.common_name.as_deref()).unwrap_or("");
+        let cert_subject = cert.map(|c| c.subject.as_str()).unwrap_or("");
+        let cert_fingerprint = cert.and_then(|c| c.fingerprint_sha256.as_deref()).unwrap_or("");
         for v in params.values_mut() {
             *v = v.replace("%u", username);
             *v = v.replace("%c", client_id);
             *v = v.replace("%a", &remote_addr);
             *v = v.replace("%P", &password);
+            *v = v.replace("%C", cert_common_name);
+            *v = v.replace("%D", cert_subject);
+            *v = v.replace("%F", cert_fingerprint);
             if let Some(protocol) = protocol {
                 let mut buffer = itoa::Buffer::new();
                 *v = v.replace("%r", buffer.format(protocol));
@@ -394,6 +407,7 @@ impl AuthHandler {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn request(
         &self,
         id: &Id,
@@ -401,6 +415,7 @@ impl AuthHandler {
         password: Option<&Password>,
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
+        cert: Option<&CertInfo>,
     ) -> Result<ResponseResult> {
         log::debug!("{:?} req_cfg.url.path(): {:?}", id, req_cfg.url.path());
         let (headers, timeout) = {
@@ -420,16 +435,16 @@ impl AuthHandler {
 
         let auth_result = if req_cfg.is_get() {
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert)?;
             Self::http_get_request(&self.httpc, req_cfg.url, body, headers, timeout).await?
         } else if req_cfg.json_body() {
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert)?;
             Self::http_json_request(&self.httpc, req_cfg.url, req_cfg.method, body, headers, timeout).await?
         } else {
             //form body
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert)?;
             Self::http_form_request(&self.httpc, req_cfg.url, req_cfg.method, body, headers, timeout).await?
         };
         log::debug!("auth_result: {auth_result:?}");
@@ -447,6 +462,7 @@ impl AuthHandler {
                     connect_info.password(),
                     Some(connect_info.proto_ver()),
                     None,
+                    connect_info.cert(),
                 )
                 .await
             {
@@ -500,13 +516,18 @@ impl AuthHandler {
     #[inline]
     async fn acl(
         &self,
-        id: &Id,
+        session: &Session,
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
     ) -> (Permission, Cacheable) {
         let acl_req = self.cfg.read().await.http_acl_req.clone();
         if let Some(req) = acl_req {
-            match self.request(id, req, None, protocol, sub_or_pub).await {
+            let id = &session.id;
+            // Fetched only once an ACL request is configured: with
+            // `http_acl_req` unset this path is never reached, and the
+            // connect info lookup would be wasted on every publish.
+            let cert = session.connect_info().await.ok().and_then(|ci| ci.cert().cloned());
+            match self.request(id, req, None, protocol, sub_or_pub, cert.as_ref()).await {
                 Ok(acl_res) => {
                     log::debug!("acl result: {acl_res:?}");
                     (acl_res.permission, acl_res.cacheable)
@@ -587,7 +608,7 @@ impl Handler for AuthHandler {
                 //Permission, Cacheable
                 let (acl_res, _) = self
                     .acl(
-                        &session.id,
+                        session,
                         session.protocol().await.ok(),
                         Some((ACLType::Sub, &subscribe.topic_filter)),
                     )
@@ -641,7 +662,7 @@ impl Handler for AuthHandler {
                 } else {
                     //Permission, Cacheable
                     let (acl_res, cacheable) = self
-                        .acl(&session.id, session.protocol().await.ok(), Some((ACLType::Pub, &publish.topic)))
+                        .acl(session, session.protocol().await.ok(), Some((ACLType::Pub, &publish.topic)))
                         .await;
                     if let Some(tm) = cacheable {
                         let expire = if tm < 0 { tm } else { timestamp_millis() + tm };

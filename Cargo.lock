@@ -5337,6 +5337,7 @@ dependencies = [
  "rmqtt-codec",
  "rustls",
  "serde",
+ "sha2 0.10.9",
  "simple_logger",
  "socket2 0.5.10",
  "thiserror 1.0.69",
