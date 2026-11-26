@@ -49,6 +49,7 @@ deny_if_error = true
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %P: password
 ##  - %C: client certificate Common Name
@@ -83,6 +84,7 @@ http_auth_req.params = { clientid = "%c", username = "%u", password = "%P", prot
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %t: topic
 ##  - %C: client certificate Common Name
