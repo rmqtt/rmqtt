@@ -1,0 +1,18 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — fixture for GitHub issue #558, phase 2 (revoked)
+## (rmqtt-test/src/tests/functional/issue558_restore_shared_v5.rs)
+##--------------------------------------------------------------------
+## Bob keeps only `public/#`: a fresh `secret/shared/#` or
+## `$share/g/secret/shared/#` SUBSCRIBE falls through to the trailing
+## `deny all` and is refused. His *persisted* subscription from phase 1 is
+## rebuilt from sled without consulting this file - that is the gap the case
+## pins down.
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", "all", "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["#"]],
+    ["allow", { user = "bob" }, "pubsub", ["public/#"]],
+    ["deny", "all", "pubsub", ["#"]]
+]

@@ -1078,6 +1078,10 @@ fn build_functional_v5_suite() -> TestSuite {
     // fixtures; both modules declare their own broker_config/broker_addr.
     use tests::functional::listener_limits::*;
     use tests::functional::message_storage::*;
+    // Issue #558: shared-group membership vs ACL revocation, on the two
+    // `configs/issue558-acl-*` fixtures (own ports 1911 / 1912).
+    use tests::functional::issue558_acl_shared_v5::*;
+    use tests::functional::issue558_restore_shared_v5::*;
 
     let mut suite = TestSuite::new("functional_v5");
     suite.add(ConnectV5Test);
@@ -1305,6 +1309,20 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(PluginLimitMaxTopicLevelsTest);
     suite.add(PluginLimitMaxQosAllowedTest);
     suite.add(PluginLimitSubscriptionFormsTest);
+    // Issue #558: a shared-group member must not starve a plain subscriber on
+    // the same inner filter, the refusal code is 0x80, and the reload trigger
+    // is refused now that `rmqtt-acl` is immutable. Fixtures:
+    // configs/issue558-acl-granted/ (1911) and configs/issue558-acl-revoked/
+    // (1912).
+    suite.add(Issue558SharedMemberVsPlainSubscriberV5Test);
+    suite.add(Issue558SharedSubscribeReasonCodeV5Test);
+    suite.add(Issue558AclReloadRefusedV5Test);
+    suite.add(Issue558AclSeesStrippedFilterV5Test);
+    // Issue #558 on the *restore* path: a persisted shared subscription is
+    // rebuilt from sled without an ACL check, so a revoked member survives the
+    // restart and keeps consuming. Fixtures: configs/issue558-restore-granted/
+    // (1913) and configs/issue558-restore-revoked/ (1914), one sled store.
+    suite.add(Issue558RestoredSharedMemberSurvivesRevocationV5Test);
     suite
 }
 

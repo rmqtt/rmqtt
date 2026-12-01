@@ -138,13 +138,13 @@ cargo build -p rmqtt-test --release
 |-------|-------|---------------|
 | `functional_v3` | 51 | MQTT 3.1 spec conformance: connect (wrong name/level/reserved flag/empty client id/long id), QoS 0/1/2 pub/sub, QoS 2 dedup & PUBREL resend, retained messages, last will, keep alive, session persistence, wildcards (incl. `$SYS`), boundary payloads, protocol errors |
 | `functional_v311` | 132 | MQTT 3.1.1 spec conformance: connect (incl. second-CONNECT rejection [MQTT-3.1.0-2]), QoS 0/1/2, retained edge cases, will QoS2, keep-alive 1.5× timeout, session present/resume, wildcard matching, shared subscriptions (incl. the sticky / hash_clientid / hash_topic dispatch strategies), non-leading `$` topic levels, protocol errors, flapping protection (the 0x05 fallback), `$SYS` statistics and client events, offline-queue overflow policy (drop-oldest / drop-newest per QoS), auto-subscription, topic rewrite, P2P messaging, bridge-origin detection |
-| `functional_v5` | 120 | MQTT 5.0 spec conformance: CONNACK capability advertisement, session expiry (incl. DISCONNECT SEI=0 [MQTT-3.14.2-2]), topic alias (incl. unknown alias / alias above the advertised maximum → 0x94), flow control, max packet size, subscription identifiers, retain handling, will delay, enhanced-auth rejection (0x8C), protocol errors, flapping protection (0x8A bans, HTTP unban, and refused CONNECTs still reaching the observers), message-storage replay and expiry, listener quotas and the `$limit`/`$exclusive` subscription forms |
+| `functional_v5` | 125 | MQTT 5.0 spec conformance: CONNACK capability advertisement, session expiry (incl. DISCONNECT SEI=0 [MQTT-3.14.2-2]), topic alias (incl. unknown alias / alias above the advertised maximum → 0x94), flow control, max packet size, subscription identifiers, retain handling, will delay, enhanced-auth rejection (0x8C), protocol errors, flapping protection (0x8A bans, HTTP unban, and refused CONNECTs still reaching the observers), message-storage replay and expiry, listener quotas, the `$limit`/`$exclusive` subscription forms, ACL revocation vs live shared-group membership, and a persisted shared subscription surviving revocation across a restart |
 | `stress` | 6 | Connection load (100 clients), publish load (1000 msgs), fan-out (1→N), mixed QoS 0/1/2, mass subscription, retain flood |
 | `chaos` | 19 | Broker restart (single node, cluster broadcast/raft, whole-cluster), restored-session routing, connection churn, reconnect storm, QoS 1 reliability, slow consumer, session-storage startup load and offline-flood boundedness |
 
-> Of the 120 `functional_v5` cases, 107 run in the default-config group
-> `functional_v5`; the other 13 need a different broker config and are split into
-> eight sub-suites at build time: `functional_v5@retain-disabled` (1, retainer
+> Of the 125 `functional_v5` cases, 107 run in the default-config group
+> `functional_v5`; the other 18 need a different broker config and are split into
+> eleven sub-suites at build time: `functional_v5@retain-disabled` (1, retainer
 > plugin not loaded → Retain Available = 0), `functional_v5@pubrel-collision`
 > (1, message-storage loaded to reproduce a PUBREL collision),
 > `functional_v5@issue532-ramp` (1) and `functional_v5@issue532-ramp-tls` (1)
@@ -154,7 +154,14 @@ cargo build -p rmqtt-test --release
 > and takes a broker process of its own because `client_connect` is a
 > node-level cumulative counter that has to be asserted by exact delta),
 > `functional_v5@plugin-msg-store` (2) and `functional_v5@plugin-limits` (4)
-> (storage, quota and `$limit` thresholds dialled down to an observable size).
+> (storage, quota and `$limit` thresholds dialled down to an observable size),
+> `functional_v5@issue558-acl-granted` (3) and
+> `functional_v5@issue558-acl-revoked` (1) (issue #558: a shared-group member
+> must not starve a plain subscriber on the same inner filter, the refusal code
+> is `0x80`, and the reload trigger is `503` now that `rmqtt-acl` is immutable),
+> `functional_v5@issue558-restore-granted` (1, issue #558 on the restore path:/n> the case subscribes with the grant, restarts the broker onto the revoked rule
+> set on the **same** sled store and listener, and the persisted subscription
+> keeps delivering - expected-fail).
 > Config switches happen only at suite boundaries. The third `flapping_*` case,
 > `flapping_observer_order_v5`, also needs `rmqtt-counter` running and a broker
 > process of its own: `client_connect` is a node-wide counter, so an exact

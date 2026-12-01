@@ -32,6 +32,8 @@ pub mod issue532_tls_cluster_connect_ramp_stall;
 pub mod issue532_tls_connect_ramp_stall;
 pub mod issue547_circuit_breaker_window;
 pub mod issue551_ws_frames;
+pub mod issue558_acl_shared_v5;
+pub mod issue558_restore_shared_v5;
 pub mod keepalive;
 pub mod keepalive_v3;
 pub mod kick_takeover_race;
