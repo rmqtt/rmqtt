@@ -205,6 +205,20 @@ HTTP 请求方法为 GET 时，请求参数将以 URL 查询字符串的形式�
 - %a：客户端 IP 地址
 - %r：客户端接入协议
 - %P：明文密码
+- %C：客户端证书 Common Name
+- %D：客户端证书 subject DN
+- %F：客户端证书 SHA-256 指纹，小写十六进制且不含分隔符
+
+以上三个证书占位符仅在监听器要求客户端证书（`cross_certificate = true`；仅配置
+`client_ca_certs` 并不会要求客户端提供证书，未提供证书的客户端仍可连接）、客户端通过
+mTLS 提供了证书，并且监听器收集了证书信息
+（`collect_cert_info = true`，或 `cert_cn_as_username` / `cert_subject_dn_as_username` /
+`cert_spiffe_as_username` 之一）时才有值；否则展开为空字符串，与认证请求中的
+`%A`、`%t` 行为一致。
+
+`%F` 是 DER 编码终端证书的 SHA-256 摘要，与 `openssl x509 -noout -fingerprint -sha256`
+的输出相同（去掉冒号并转为小写）。它唯一标识一张证书，适合用于绑定设备；而
+`%C` 与 `%D` 标识的是主体，续签或重新签发的证书可能相同。
 
 
 > **提示<br>**

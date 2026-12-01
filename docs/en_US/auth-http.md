@@ -200,6 +200,24 @@ You can use the following placeholders in the authentication request, and RMQTT 
 - %a：Client IP address
 - %r：Client Access Protocol
 - %P：Clear text password
+- %C：Client certificate Common Name
+- %D：Client certificate subject distinguished name
+- %F：Client certificate SHA-256 fingerprint, lowercase hex without separators
+
+The three certificate placeholders are only populated when the listener
+requests a client certificate (`cross_certificate = true`; `client_ca_certs`
+alone does not make it ask for one, so a client that presents no certificate
+still connects), the client presented a certificate over mTLS, **and** the
+listener collects certificate information — `collect_cert_info = true`, or one of the `cert_cn_as_username` /
+`cert_subject_dn_as_username` / `cert_spiffe_as_username` options, which
+collect it as a side effect. Otherwise they expand to an empty string, the same
+way `%A` and `%t` do on an authentication request.
+
+`%F` is the SHA-256 digest of the DER-encoded end-entity certificate: the same
+value as `openssl x509 -noout -fingerprint -sha256`, with the colons removed
+and the digits lowercased. It identifies one exact certificate, which makes it
+the field to bind a device to; `%C` and `%D` identify a subject, which may be
+shared by a renewed or re-issued certificate.
 
 
 > **TIP<br>**
