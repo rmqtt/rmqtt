@@ -155,15 +155,6 @@ pub struct Builder {
     /// `X509 CRL` blocks, or a single DER CRL) checked against client
     /// certificates. Only takes effect with `tls_cross_certificate`.
     pub tls_crl: Option<String>,
-    /// Check revocation of the client (end-entity) certificate only, not of
-    /// the intermediate CAs in its chain.
-    pub tls_crl_end_entity_only: bool,
-    /// Accept a certificate whose revocation status cannot be determined
-    /// because no configured CRL was issued by its issuer.
-    pub tls_crl_allow_unknown_status: bool,
-    /// Reject client certificates when the applicable CRL is past its
-    /// `nextUpdate` time.
-    pub tls_crl_enforce_expiration: bool,
     /// Enable Proxy Protocol
     pub proxy_protocol: bool,
     /// Proxy Protocol timeout
@@ -313,9 +304,6 @@ impl Builder {
             tls_key: None,
             tls_client_ca_certs: None,
             tls_crl: None,
-            tls_crl_end_entity_only: false,
-            tls_crl_allow_unknown_status: false,
-            tls_crl_enforce_expiration: false,
             proxy_protocol: false,
             proxy_protocol_timeout: Duration::from_secs(5),
 
@@ -543,24 +531,6 @@ impl Builder {
         self
     }
 
-    /// Only checks revocation of the client (end-entity) certificate
-    pub fn tls_crl_end_entity_only(mut self, v: bool) -> Self {
-        self.tls_crl_end_entity_only = v;
-        self
-    }
-
-    /// Accepts certificates whose revocation status cannot be determined
-    pub fn tls_crl_allow_unknown_status(mut self, v: bool) -> Self {
-        self.tls_crl_allow_unknown_status = v;
-        self
-    }
-
-    /// Rejects client certificates when the applicable CRL has expired
-    pub fn tls_crl_enforce_expiration(mut self, v: bool) -> Self {
-        self.tls_crl_enforce_expiration = v;
-        self
-    }
-
     /// Configures using the TLS certificate CN field as the MQTT username
     pub fn cert_cn_as_username(mut self, cert_cn_as_username: bool) -> Self {
         self.cert_cn_as_username = cert_cn_as_username;
@@ -708,16 +678,8 @@ impl Builder {
                     crls.len(),
                     crl_file
                 );
+                // rustls defaults are the strict ones: whole chain checked, unknown status rejected.
                 verifier = verifier.with_crls(crls);
-                if self.tls_crl_end_entity_only {
-                    verifier = verifier.only_check_end_entity_revocation();
-                }
-                if self.tls_crl_allow_unknown_status {
-                    verifier = verifier.allow_unknown_revocation_status();
-                }
-                if self.tls_crl_enforce_expiration {
-                    verifier = verifier.enforce_revocation_expiration();
-                }
             }
             verifier.build().map_err(|e| anyhow!(e))?
         } else {
