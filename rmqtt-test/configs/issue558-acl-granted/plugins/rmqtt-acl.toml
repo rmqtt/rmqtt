@@ -1,0 +1,24 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — fixture for GitHub issue #558, pre-revocation state
+## (rmqtt-test/src/tests/functional/issue558_acl_shared_v5.rs)
+##--------------------------------------------------------------------
+## The grant list from the issue is reproduced verbatim. `$share/g/...` is
+## kept on purpose even though it never matches anything: the subscribe ACL
+## hook is handed the *already stripped* inner filter (`secret/shared/...`),
+## see `parse_topic_filter` in rmqtt/src/types.rs.
+##
+## `carol` is a second member of the same shared group, so a case can check
+## the "exactly one copy per group" rule next to the plain subscriber.
+## `dave` holds nothing but the `$share/g/...` form, which is inert: it lets a
+## case prove the ACL is matched on the stripped inner filter.
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", "all", "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["#"]],
+    ["allow", { user = "bob" }, "pubsub", ["public/#", "secret/shared/#", "$share/g/secret/shared/#"]],
+    ["allow", { user = "carol" }, "pubsub", ["secret/shared/#"]],
+    ["allow", { user = "dave" }, "pubsub", ["$share/g/secret/shared/#"]],
+    ["deny", "all", "pubsub", ["#"]]
+]

@@ -1,0 +1,17 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — fixture for GitHub issue #558, phase 1 (granted)
+## (rmqtt-test/src/tests/functional/issue558_restore_shared_v5.rs)
+##--------------------------------------------------------------------
+## Bob holds `secret/shared/#`, so his `$share/g/secret/shared/<uid>/#`
+## subscription is granted and then persisted by `rmqtt-session-storage`.
+## Alice holds everything (she is the plain subscriber and the publisher in
+## the case).
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", "all", "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["#"]],
+    ["allow", { user = "bob" }, "pubsub", ["public/#", "secret/shared/#"]],
+    ["deny", "all", "pubsub", ["#"]]
+]

@@ -1,0 +1,17 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — fixture for GitHub issue #558, post-revocation state
+## (rmqtt-test/src/tests/functional/issue558_acl_shared_v5.rs)
+##--------------------------------------------------------------------
+## Exactly the rule set the issue leaves behind after the Bob grant is
+## removed (step 4): Bob keeps `public/#` only, so `secret/shared/#` - both
+## the plain and the `$share/g/...` form - falls through to the trailing
+## `deny all` rule and gets a SUBACK failure.
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", "all", "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["#"]],
+    ["allow", { user = "bob" }, "pubsub", ["public/#"]],
+    ["deny", "all", "pubsub", ["#"]]
+]
