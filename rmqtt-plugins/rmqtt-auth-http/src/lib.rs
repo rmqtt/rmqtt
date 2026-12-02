@@ -41,8 +41,8 @@ use rmqtt::{
     register,
     session::Session,
     types::{
-        AuthResult, ConnectInfo, DashMap, Disconnect, Id, Message, Password, PublishAclResult, Reason,
-        SubscribeAclResult, Superuser, TimestampMillis, TopicName,
+        AuthResult, ConnectInfo, DashMap, Disconnect, Id, ListenerConfig, ListenerId, Message, Password,
+        PublishAclResult, Reason, SubscribeAclResult, Superuser, TimestampMillis, TopicName,
     },
     utils::timestamp_millis,
     Error, Result,
@@ -240,6 +240,18 @@ impl Plugin for AuthHttpPlugin {
     }
 }
 
+/// The configured name of the listener a connection arrived on, as it appears
+/// in the "MQTT Broker Listening on" startup line (for example `external/tcp`
+/// or `internal/tcp`), or an empty string if no listener is registered under
+/// that id.
+///
+/// The name comes from the broker's configuration, never from the connection,
+/// so a client cannot influence it - in particular, a PROXY protocol header
+/// cannot, since only its source address is used.
+fn listener_name(listen_cfgs: &DashMap<ListenerId, ListenerConfig>, lid: ListenerId) -> String {
+    listen_cfgs.get(&lid).map(|cfg| cfg.name.clone()).unwrap_or_default()
+}
+
 struct AuthHandler {
     scx: ServerContext,
     httpc: reqwest::Client,
@@ -371,6 +383,7 @@ impl AuthHandler {
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
         cert: Option<&CertInfo>,
+        listener: &str,
     ) -> Result<()> {
         let password =
             if let Some(p) = password { ByteString::try_from(p.clone())? } else { ByteString::default() };
@@ -388,6 +401,7 @@ impl AuthHandler {
             *v = v.replace("%u", username);
             *v = v.replace("%c", client_id);
             *v = v.replace("%a", &remote_addr);
+            *v = v.replace("%N", listener);
             *v = v.replace("%P", &password);
             *v = v.replace("%C", cert_common_name);
             *v = v.replace("%D", cert_subject);
@@ -432,19 +446,20 @@ impl AuthHandler {
             };
             (headers, cfg.http_timeout)
         };
+        let listener = listener_name(&self.scx.listen_cfgs, id.lid());
 
         let auth_result = if req_cfg.is_get() {
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub, cert)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert, &listener)?;
             Self::http_get_request(&self.httpc, req_cfg.url, body, headers, timeout).await?
         } else if req_cfg.json_body() {
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub, cert)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert, &listener)?;
             Self::http_json_request(&self.httpc, req_cfg.url, req_cfg.method, body, headers, timeout).await?
         } else {
             //form body
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub, cert)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert, &listener)?;
             Self::http_form_request(&self.httpc, req_cfg.url, req_cfg.method, body, headers, timeout).await?
         };
         log::debug!("auth_result: {auth_result:?}");
@@ -720,4 +735,70 @@ fn new_reqwest_client() -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| anyhow!(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmqtt::net::Builder;
+    use rmqtt::types::{ClientId, UserName};
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    fn id(lid: ListenerId, remote: Option<&str>) -> Id {
+        Id::new(
+            1,
+            lid,
+            Some(SocketAddr::from(([0, 0, 0, 0], lid))),
+            remote.map(|a| a.parse().unwrap()),
+            ClientId::from("c1"),
+            Some(UserName::from("u1")),
+        )
+    }
+
+    fn render(template: &str, id: &Id, listener: &str) -> String {
+        let mut params = HashMap::default();
+        params.insert("v".to_owned(), template.to_owned());
+        AuthHandler::replaces(&mut params, id, None, Some(4), None, None, listener).unwrap();
+        params.remove("v").unwrap()
+    }
+
+    fn listeners(entries: &[(ListenerId, &str)]) -> DashMap<ListenerId, ListenerConfig> {
+        let map = DashMap::default();
+        for (lid, name) in entries {
+            map.insert(*lid, Arc::new(Builder::new().name(*name)));
+        }
+        map
+    }
+
+    #[test]
+    fn listener_name_is_the_configured_name() {
+        let cfgs = listeners(&[(1883, "external/tcp"), (8884, "proxy/tls")]);
+        assert_eq!(listener_name(&cfgs, 1883), "external/tcp");
+        assert_eq!(listener_name(&cfgs, 8884), "proxy/tls");
+    }
+
+    #[test]
+    fn listener_name_is_empty_for_an_unknown_listener() {
+        let cfgs = listeners(&[(1883, "external/tcp")]);
+        assert_eq!(listener_name(&cfgs, 9999), "");
+    }
+
+    #[test]
+    fn placeholder_renders_the_listener_name() {
+        let id = id(8884, Some("203.0.113.7:51000"));
+        assert_eq!(render("%N", &id, "proxy/tls"), "proxy/tls");
+    }
+
+    #[test]
+    fn placeholder_is_empty_when_the_name_is_unknown() {
+        let id = id(8884, Some("203.0.113.7:51000"));
+        assert_eq!(render("%N", &id, ""), "");
+    }
+
+    #[test]
+    fn placeholder_does_not_disturb_other_placeholders() {
+        let id = id(8884, Some("203.0.113.7:51000"));
+        assert_eq!(render("%u|%c|%a|%N|%r", &id, "proxy/tls"), "u1|c1|203.0.113.7|proxy/tls|4");
+    }
 }
