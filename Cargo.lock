@@ -4583,6 +4583,7 @@ dependencies = [
  "libc",
  "libz-sys",
  "num_enum",
+ "openssl-sys",
  "pkg-config",
 ]
 
@@ -5336,6 +5337,7 @@ dependencies = [
  "rmqtt-codec",
  "rustls",
  "serde",
+ "sha2 0.10.9",
  "simple_logger",
  "socket2 0.5.10",
  "thiserror 1.0.69",
@@ -5564,6 +5566,7 @@ dependencies = [
  "futures",
  "parking_lot 0.12.5",
  "pulsar",
+ "quinn",
  "rand 0.9.5",
  "rcgen",
  "rmqtt-codec",

@@ -60,6 +60,7 @@ deny_if_error = true
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %P: password
 ##
@@ -83,6 +84,7 @@ http_auth_req.params = { clientid = "%c", username = "%u", password = "%P" }
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %t: topic
 ##
@@ -203,8 +205,35 @@ HTTP 请求方法为 GET 时，请求参数将以 URL 查询字符串的形式�
 - %u：用户名
 - %c：Client ID
 - %a：客户端 IP 地址
+- %N：客户端所连接的监听器名称，如 `external/tcp`
 - %r：客户端接入协议
 - %P：明文密码
+- %C：客户端证书 Common Name
+- %D：客户端证书 subject DN
+- %F：客户端证书 SHA-256 指纹，小写十六进制且不含分隔符
+
+以上三个证书占位符仅在监听器要求客户端证书（`cross_certificate = true`；仅配置
+`client_ca_certs` 并不会要求客户端提供证书，未提供证书的客户端仍可连接）、客户端通过
+mTLS 提供了证书，并且监听器收集了证书信息
+（`collect_cert_info = true`，或 `cert_cn_as_username` / `cert_subject_dn_as_username` /
+`cert_spiffe_as_username` 之一）时才有值；否则展开为空字符串，与认证请求中的
+`%A`、`%t` 行为一致。
+
+`%F` 是 DER 编码终端证书的 SHA-256 摘要，与 `openssl x509 -noout -fingerprint -sha256`
+的输出相同（去掉冒号并转为小写）。它唯一标识一张证书，适合用于绑定设备；而
+`%C` 与 `%D` 标识的是主体，续签或重新签发的证书可能相同。
+
+`%N` 是监听器的配置名称，与 Broker 启动时日志 `MQTT Broker Listening on external/tcp 0.0.0.0:1883`
+中的名称相同。它取自 Broker 的配置，而不是连接本身。在 `proxy_protocol = true` 的监听器上，`%a` 是 PROXY
+头声明的源地址，而 `%N` 仍是连接实际到达的监听器名称（PROXY 头中的目的地址不会被使用）。因此认证服务可以通过
+`%N` 判断 `%a` 是 Broker 自己观察到的对端地址，还是 PROXY 头的声明，并按监听器采用不同的策略，例如对
+`external` 做完整校验，对 `internal` 做较轻的校验。
+
+使用此类策略时需注意：
+
+- 名称只是标签，并不能保证客户端来自哪里。`internal` 监听器默认绑定 `0.0.0.0:11883`，因此“`%N` 为
+  `internal/tcp` 即放行”这类规则的安全性取决于该监听器的绑定地址及其前面的网络。
+- 若找不到监听器，`%N` 为空字符串。应将空的 `%N` 视为“拒绝”，而不是视为受信任的监听器。
 
 
 > **提示<br>**
@@ -275,6 +304,7 @@ HTTP 请求方法为 GET 时，请求参数将以 URL 查询字符串的形式�
 - %u：客户端用户名
 - %c：Client ID
 - %a：客户端 IP 地址
+- %N：客户端所连接的监听器名称，如 `external/tcp`
 - %r：客户端接入的MQTT协议版本，值有：3=3.1、4=3.1.1 或 5=5.0
 - %t：主题
 

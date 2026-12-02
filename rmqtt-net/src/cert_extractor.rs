@@ -2,7 +2,8 @@
 //!
 //! Provides the [`TlsCertExtractor`] trait and its implementations for TLS and non-TLS
 //! stream types, enabling extraction of certificate metadata such as common name,
-//! organization, subject, serial number, and the SPIFFE ID from the URI SAN.
+//! organization, subject, serial number, the SPIFFE ID from the URI SAN, and the
+//! SHA-256 fingerprint.
 
 #[cfg(feature = "ws")]
 use crate::ws::WsStream;
@@ -11,7 +12,7 @@ use rmqtt_codec::cert::CertInfo;
 /// Trait for extracting TLS certificate information from streams
 pub trait TlsCertExtractor {
     /// Extracts certificate information (common name, organization, subject, serial,
-    /// SPIFFE ID) from the underlying TLS session, if available.
+    /// SPIFFE ID, SHA-256 fingerprint) from the underlying TLS session, if available.
     fn extract_cert_info(&self) -> Option<CertInfo>;
 }
 
@@ -22,32 +23,65 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     fn extract_cert_info(&self) -> Option<CertInfo> {
-        use x509_parser::parse_x509_certificate;
-
         let (_, session) = self.get_ref();
         let certs = session.peer_certificates()?;
-        let cert = certs.first()?;
-
-        let (_, parsed) = parse_x509_certificate(cert.as_ref()).ok()?;
-
-        let common_name =
-            parsed.subject().iter_common_name().next().and_then(|cn| cn.as_str().ok()).map(|s| s.to_string());
-
-        let organization = parsed
-            .subject()
-            .iter_organization()
-            .next()
-            .and_then(|org| org.as_str().ok())
-            .map(|s| s.to_string());
-
-        let subject = parsed.subject().to_string();
-
-        let serial = parsed.serial.to_str_radix(16);
-
-        let spiffe_id = extract_spiffe_id(&parsed);
-
-        Some(CertInfo { common_name, subject, serial: Some(serial), organization, spiffe_id })
+        cert_info_from_der(certs.first()?.as_ref())
     }
+}
+
+// Implementation for QUIC streams: the peer certificate chain is exposed by
+// the underlying QUIC connection's TLS session.
+#[cfg(feature = "quic")]
+impl TlsCertExtractor for crate::quic::QuinnBiStream {
+    fn extract_cert_info(&self) -> Option<CertInfo> {
+        use crate::rustls::pki_types::CertificateDer;
+
+        let identity = self.connection()?.peer_identity()?;
+        let certs = identity.downcast::<Vec<CertificateDer<'static>>>().ok()?;
+        cert_info_from_der(certs.first()?.as_ref())
+    }
+}
+
+/// Parses a DER-encoded end-entity certificate into [`CertInfo`].
+#[cfg(feature = "tls")]
+fn cert_info_from_der(der: &[u8]) -> Option<CertInfo> {
+    use x509_parser::parse_x509_certificate;
+
+    let (_, parsed) = parse_x509_certificate(der).ok()?;
+
+    let common_name =
+        parsed.subject().iter_common_name().next().and_then(|cn| cn.as_str().ok()).map(|s| s.to_string());
+
+    let organization =
+        parsed.subject().iter_organization().next().and_then(|org| org.as_str().ok()).map(|s| s.to_string());
+
+    let subject = parsed.subject().to_string();
+
+    let serial = parsed.serial.to_str_radix(16);
+
+    let spiffe_id = extract_spiffe_id(&parsed);
+
+    let fingerprint_sha256 = Some(sha256_fingerprint(der));
+
+    Some(CertInfo { common_name, subject, serial: Some(serial), organization, spiffe_id, fingerprint_sha256 })
+}
+
+/// SHA-256 fingerprint of a DER-encoded certificate, as lowercase hex.
+///
+/// Digested over the DER bytes, which is what `openssl x509 -fingerprint
+/// -sha256` reports; the separators and upper case of the OpenSSL output are
+/// dropped so the value can be compared and indexed as-is.
+#[cfg(feature = "tls")]
+fn sha256_fingerprint(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+
+    let digest = Sha256::digest(der);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 /// Extracts the SPIFFE ID from the certificate's SAN extension.
@@ -140,7 +174,7 @@ impl TlsCertExtractor for WsStream<tokio_rustls::server::TlsStream<tokio::net::T
 
 #[cfg(all(test, feature = "tls"))]
 mod tests {
-    use super::{extract_spiffe_id, spiffe_id_from_uris};
+    use super::{cert_info_from_der, extract_spiffe_id, sha256_fingerprint, spiffe_id_from_uris};
     use crate::builder::{Builder, SpiffeUsernameFormat};
     use crate::rustls::pki_types::pem::PemObject;
     use crate::rustls::pki_types::CertificateDer;
@@ -155,6 +189,40 @@ mod tests {
         let der = CertificateDer::from_pem_slice(pem.as_bytes()).expect("valid PEM");
         let (_, parsed) = parse_x509_certificate(der.as_ref()).expect("valid DER");
         assert_eq!(extract_spiffe_id(&parsed).as_deref(), expected);
+    }
+
+    /// `openssl x509 -noout -fingerprint -sha256`, colons stripped and
+    /// lowercased. Hard-coded so the test fails if the digest input ever
+    /// changes from the DER bytes to something else.
+    const SPIFFE_SINGLE_SHA256: &str = "83f227dd98dcb3a7309a15723b1c5db0e2330d869691689f775b733d1606e06e";
+    const NO_URI_SAN_SHA256: &str = "e125c188dc5b8248aa4a8ad9e30c1579346551aae2f0f7bd53f63162fd963afa";
+
+    fn der_of(pem: &str) -> Vec<u8> {
+        CertificateDer::from_pem_slice(pem.as_bytes()).expect("valid PEM").as_ref().to_vec()
+    }
+
+    #[test]
+    fn sha256_fingerprint_matches_openssl() {
+        assert_eq!(sha256_fingerprint(&der_of(SPIFFE_SINGLE)), SPIFFE_SINGLE_SHA256);
+        assert_eq!(sha256_fingerprint(&der_of(NO_URI_SAN)), NO_URI_SAN_SHA256);
+    }
+
+    #[test]
+    fn sha256_fingerprint_is_lowercase_hex_of_fixed_width() {
+        let fp = sha256_fingerprint(&der_of(SPIFFE_SINGLE));
+        assert_eq!(fp.len(), 64, "SHA-256 is 32 bytes, so 64 hex digits");
+        assert!(fp.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+    }
+
+    #[test]
+    fn different_certificates_have_different_fingerprints() {
+        assert_ne!(sha256_fingerprint(&der_of(SPIFFE_SINGLE)), sha256_fingerprint(&der_of(NO_URI_SAN)));
+    }
+
+    #[test]
+    fn cert_info_carries_the_fingerprint() {
+        let info = cert_info_from_der(&der_of(SPIFFE_SINGLE)).expect("parses");
+        assert_eq!(info.fingerprint_sha256.as_deref(), Some(SPIFFE_SINGLE_SHA256));
     }
 
     #[test]

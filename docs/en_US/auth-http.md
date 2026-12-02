@@ -61,6 +61,7 @@ deny_if_error = true
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %P: password
 ##
@@ -84,6 +85,7 @@ http_auth_req.params = { clientid = "%c", username = "%u", password = "%P" }
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %t: topic
 ##
@@ -198,8 +200,44 @@ You can use the following placeholders in the authentication request, and RMQTT 
 - %u：Username
 - %c：Client ID
 - %a：Client IP address
+- %N：Name of the listener the client connected to, e.g. `external/tcp`
 - %r：Client Access Protocol
 - %P：Clear text password
+- %C：Client certificate Common Name
+- %D：Client certificate subject distinguished name
+- %F：Client certificate SHA-256 fingerprint, lowercase hex without separators
+
+The three certificate placeholders are only populated when the listener
+requests a client certificate (`cross_certificate = true`; `client_ca_certs`
+alone does not make it ask for one, so a client that presents no certificate
+still connects), the client presented a certificate over mTLS, **and** the
+listener collects certificate information — `collect_cert_info = true`, or one of the `cert_cn_as_username` /
+`cert_subject_dn_as_username` / `cert_spiffe_as_username` options, which
+collect it as a side effect. Otherwise they expand to an empty string, the same
+way `%A` and `%t` do on an authentication request.
+
+`%F` is the SHA-256 digest of the DER-encoded end-entity certificate: the same
+value as `openssl x509 -noout -fingerprint -sha256`, with the colons removed
+and the digits lowercased. It identifies one exact certificate, which makes it
+the field to bind a device to; `%C` and `%D` identify a subject, which may be
+shared by a renewed or re-issued certificate.
+
+`%N` is the listener's configured name, the same string the broker logs at startup in
+`MQTT Broker Listening on external/tcp 0.0.0.0:1883`. It is taken from the broker's configuration,
+never from the connection. On a listener with `proxy_protocol = true`, `%a` is the source address
+the PROXY header claims, while `%N` still names the listener the connection arrived on (the
+header's destination address is not used). An authentication service can therefore use `%N` to
+tell whether `%a` is the broker's own view of the peer or a PROXY header's claim, and apply a
+different policy per listener, for example a full check on `external` and a lighter one on
+`internal`.
+
+Two cautions for such a policy:
+
+- The name is a label, not a guarantee of where the client came from. The `internal` listener
+  binds `0.0.0.0:11883` by default, so a rule such as "`%N` is `internal/tcp`, allow" is only as
+  safe as that listener's binding and the network in front of it.
+- `%N` is empty if the listener cannot be found. Treat an empty `%N` as "refuse", never as a
+  listener the policy trusts.
 
 
 > **TIP<br>**
@@ -272,6 +310,7 @@ You can use the following placeholders in the authentication request, and RMQTT 
 %u:User name
 %c:Client ID
 %a:Client IP address
+%N:Listener name
 %r:Client Access Protocol
 %P:Clear text password
 %p:Client Port
@@ -280,6 +319,7 @@ You can use the following placeholders in the authentication request, and RMQTT 
 - %u：User name
 - %c：Client ID
 - %a：Client IP address
+- %N：Name of the listener the client connected to, e.g. `external/tcp`
 - %r：The MQTT protocol version accessed by the client. The values are: 3=3.1, 4=3.1.1 or 5=5.0
 - %t：Topic
 

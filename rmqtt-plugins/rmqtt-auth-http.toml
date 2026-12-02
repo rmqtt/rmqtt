@@ -49,8 +49,20 @@ deny_if_error = true
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %P: password
+##  - %C: client certificate Common Name
+##  - %D: client certificate subject distinguished name
+##  - %F: client certificate SHA-256 fingerprint, lowercase hex without separators
+##
+## The three certificate placeholders are empty unless the listener requests a
+## client certificate (`cross_certificate = true`; `client_ca_certs` alone does
+## not make it ask for one), the connection presented one, AND the listener has
+## `collect_cert_info = true` (or one of the `cert_*_as_username` options, which
+## collect it too). They let an
+## authentication service identify a certificate client: %F is the one to bind
+## a device to, since it names one exact certificate.
 ##
 ## Value: URL
 http_auth_req.url = "http://127.0.0.1:9090/mqtt/auth"
@@ -72,8 +84,12 @@ http_auth_req.params = { clientid = "%c", username = "%u", password = "%P", prot
 ##  - %u: username
 ##  - %c: clientid
 ##  - %a: ipaddress
+##  - %N: name of the listener the client connected to, e.g. external/tcp
 ##  - %r: protocol
 ##  - %t: topic
+##  - %C: client certificate Common Name
+##  - %D: client certificate subject distinguished name
+##  - %F: client certificate SHA-256 fingerprint, lowercase hex without separators
 ##
 ## Value: URL
 http_acl_req.url = "http://127.0.0.1:9090/mqtt/acl"

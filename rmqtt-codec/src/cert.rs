@@ -2,8 +2,8 @@
 //!
 //! This module provides the `CertInfo` struct which holds X.509 certificate
 //! metadata extracted during TLS handshake, including the Common Name,
-//! subject distinguished name, serial number, organization fields, and the
-//! SPIFFE ID from the URI SAN.
+//! subject distinguished name, serial number, organization fields, the
+//! SPIFFE ID from the URI SAN, and the SHA-256 fingerprint.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -26,6 +26,14 @@ pub struct CertInfo {
     /// no URI SAN, the URI is not a SPIFFE ID, or the SAN is ambiguous
     /// (more than one URI SAN).
     pub spiffe_id: Option<String>,
+    /// SHA-256 fingerprint of the DER-encoded end-entity certificate, as
+    /// lowercase hex without separators.
+    ///
+    /// This is the same value as `openssl x509 -noout -fingerprint -sha256`
+    /// reports, with the colons removed and the digits lowercased. It
+    /// identifies one exact certificate, so it is stable across renewals only
+    /// if the certificate itself is unchanged.
+    pub fingerprint_sha256: Option<String>,
 }
 
 impl CertInfo {
@@ -39,8 +47,8 @@ impl fmt::Display for CertInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CN: {:?}, Subject: {}, Org: {:?}, Spiffe: {:?}",
-            self.common_name, self.subject, self.organization, self.spiffe_id
+            "CN: {:?}, Subject: {}, Org: {:?}, Spiffe: {:?}, SHA-256: {:?}",
+            self.common_name, self.subject, self.organization, self.spiffe_id, self.fingerprint_sha256
         )
     }
 }

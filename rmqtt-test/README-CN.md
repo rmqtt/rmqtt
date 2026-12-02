@@ -165,6 +165,13 @@ configs/
   plugin-topic-rewrite/      # 主题重写：publish + subscribe 规则（1938 / 5408）
   plugin-p2p/                # p2p-messaging 前缀与后缀两种形态（1939 / 5409）
   plugin-bridge-origin/      # bridge-origin 标记识别，文件日志（1940 / 5410）
+  issue558-acl-granted/      # issue #558：撤销前的授权清单——同一内层 filter 上普通
+                             # 订阅者 vs $share 成员（1911 MQTT / 5411 gRPC / 6061 http-api）
+  issue558-acl-revoked/      # issue #558：撤销后的规则集——普通与共享形式同为 SUBACK 0x80
+                             # （1912 / 5412 / 6062）
+  issue558-restore-granted/  # issue #558 的 restore 路径阶段 1：授权仍在，会话落 sled
+                             # （1913 / 5413 / 11913）
+  issue558-restore-revoked/  # 阶段 2：同一 sled 目录、同一监听地址，bob 已撤销（1913）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -242,7 +249,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 
-### functional_v5（120 个用例）— MQTT 5.0
+### functional_v5（125 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -276,20 +283,24 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 门禁观察者（`flapping-order` 配置） | `flapping_observer_order_v5` —— 发出 4 次（`max_count`）CONNECT，第 4 次被拒（0x8A）；`GET /api/v1/metrics/1` 的 `client_connect` 增量必须恰为 4（**含被拒那一次**）。拒绝返回 `proceed = false` 会截断 `ClientConnect` 链，所以门禁必须位于 `Priority::MAX` 的观察者（`rmqtt-counter` / `rmqtt-web-hook`）之下——门禁若先跑，counter 就看不到被拒的 CONNECT，用例即失败 |
 | 消息存储（`plugin-msg-store` 配置） | `plugin_msg_store_replays_to_later_subscriber` —— **无人订阅时**发布的消息，在之后某客户端订阅时被重放（`storage.type = "ram"`，fixture 不加载 retainer），且重放副本带 `message_expiry_interval <= 60`；`plugin_msg_store_drops_expired_message` —— `Message Expiry Interval = 1s` 的消息 2.5s 后不再出现，随后用一条正向对照发布证明订阅一直是通的 |
 | 监听器配额与 `$limit`/`$exclusive`（`plugin-limits` 配置） | `plugin_limit_max_subscriptions` —— 单会话第 3 个 filter 在 SUBACK 被拒且永不匹配，同时已授予的 filter 仍照常投递；`plugin_limit_max_topic_levels` —— 4 层 filter 被拒、3 层通过；`plugin_limit_max_qos_allowed` —— QoS 2 请求被**降级授予 QoS 1**（SUBACK 0x01）并按 QoS 1 投递；`plugin_limit_subscription_forms` —— `$limit/1/lk/x` 与 `$exclusive/lk/y` 各只允许一个订阅者（第二个被拒），且前缀被剥离，因此发布的是裸主题。被拒一律断言为"未授予 + 无路由效果"，因为 `Session::subscribes_v5` 目前把逐 filter 错误统一折叠成 `UnspecifiedError`（0x80）而非 `QuotaExceeded`（0x97） |
+| ACL 撤销与共享组成员（`issue558-acl-granted` / `issue558-acl-revoked` 配置，issue #558） | `issue558_shared_member_does_not_starve_plain_subscriber_v5` —— Alice 持普通 filter、Bob+Carol 持同一内层 filter 的 `$share/g/...` 形式；4 次发布实测为 `alice=4, bob+carol=4`（每条消息恰好一份、两个成员都被用到），即共享成员抢不走普通订阅者的副本；`issue558_shared_subscribe_reason_code_v5` —— 撤销后 Bob 的共享与普通 filter **同为 0x80**（`UnspecifiedError`，`rmqtt-acl` 只有这一个失败码；135 只来自核心 `AuthInfo` 规则），而 `public/#` 与 Alice 的共享 filter 仍被授予；`issue558_acl_reload_refused_v5` —— `PUT /api/v1/plugins/1/rmqtt-acl/config/reload` 返回 **503**（插件注册为 immutable）且不替换规则；`issue558_acl_sees_stripped_filter_v5` —— 只写 `$share/g/...` 的授权不生效，因为 hook 拿到的是剥离后的内层 filter |
+| restore 期重新鉴权（`issue558-restore-granted` / `issue558-restore-revoked` 配置，issue #558，🐞 expected-fail） | `issue558_restored_shared_member_survives_revocation_v5` —— bob 在授权仍在时订阅 `$share/g/...`（`clean_start = 0`、SEI 3600），随后 broker 用**撤销后**的规则集、同一 sled 目录与同一监听地址重启；bob 以 `session_present = 1` 重连，新发 SUBSCRIBE 被 0x80 拒绝，却仍收到**全部 4/4** 条共享消息。订阅经 `rebuild_offline_sessions` 的 `router.add` 回来（不经 ACL），而 `session_present = 1` 的客户端不会重发订阅。alice 自己的 4 份普通副本照收，所以丢的是组里的工作项，不是她的投递 |
 
 > **expected-fail 用例（🐞）**：完整执行，但断言 broker 尚未实现的行为（已登记的
 > 合规缺口）。失败记为 `EXPECTED-FAIL`，不计入套件失败；broker 合规后会浮出为
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 120 个用例：默认配置组运行其中 107 个，其余 13 个因需要不同的
-> broker 配置，构建时按配置拆分为 8 个子套件（见上方「Broker 配置」章节）：
+> functional_v5 共 125 个用例：默认配置组运行其中 107 个，其余 18 个因需要不同的
+> broker 配置，构建时按配置拆分为 11 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
 > `functional_v5@flapping`（2）、`functional_v5@flapping-order`（1）、
-> `functional_v5@plugin-msg-store`（2）与 `functional_v5@plugin-limits`（4）。
-> 全量 `--suites functional_v5 --workers 1` 运行的汇总为
-> `Total: 120 | Passed: 114 | Failed: 0 | Skipped: 1 | ExpectedFail: 3 | Info: 2`
+> `functional_v5@plugin-msg-store`（2）、`functional_v5@plugin-limits`（4）、
+> `functional_v5@issue558-acl-granted`（3）、`functional_v5@issue558-acl-revoked`（1）
+> 与 `functional_v5@issue558-restore-granted`（1）。
+> 全量 `--suites functional_v5` 运行的汇总为
+> `Total: 125 | Passed: 118 | Failed: 0 | Skipped: 1 | ExpectedFail: 4 | Info: 2`
 > —— 已无裸失败；最后那处红灯 `topic_alias_v5_over_max`，在服务端开始执行自己广播出去的
 > Topic Alias Maximum 之后转为 PASS（见下方说明）。
 

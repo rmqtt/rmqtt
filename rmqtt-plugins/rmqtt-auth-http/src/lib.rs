@@ -32,15 +32,17 @@ use tokio::sync::RwLock;
 
 use rmqtt::{
     acl::{AuthInfo, Rule},
+    codec::cert::CertInfo,
     codec::v5::SubscribeAckReason,
     context::ServerContext,
     hook::{Handler, HookResult, Parameter, Register, ReturnType, Type},
     macros::Plugin,
     plugin::{PackageInfo, Plugin},
     register,
+    session::Session,
     types::{
-        AuthResult, ConnectInfo, DashMap, Disconnect, Id, Message, Password, PublishAclResult, Reason,
-        SubscribeAclResult, Superuser, TimestampMillis, TopicName,
+        AuthResult, ConnectInfo, DashMap, Disconnect, Id, ListenerConfig, ListenerId, Message, Password,
+        PublishAclResult, Reason, SubscribeAclResult, Superuser, TimestampMillis, TopicName,
     },
     utils::timestamp_millis,
     Error, Result,
@@ -238,6 +240,18 @@ impl Plugin for AuthHttpPlugin {
     }
 }
 
+/// The configured name of the listener a connection arrived on, as it appears
+/// in the "MQTT Broker Listening on" startup line (for example `external/tcp`
+/// or `internal/tcp`), or an empty string if no listener is registered under
+/// that id.
+///
+/// The name comes from the broker's configuration, never from the connection,
+/// so a client cannot influence it - in particular, a PROXY protocol header
+/// cannot, since only its source address is used.
+fn listener_name(listen_cfgs: &DashMap<ListenerId, ListenerConfig>, lid: ListenerId) -> String {
+    listen_cfgs.get(&lid).map(|cfg| cfg.name.clone()).unwrap_or_default()
+}
+
 struct AuthHandler {
     scx: ServerContext,
     httpc: reqwest::Client,
@@ -368,17 +382,30 @@ impl AuthHandler {
         password: Option<&Password>,
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
+        cert: Option<&CertInfo>,
+        listener: &str,
     ) -> Result<()> {
         let password =
             if let Some(p) = password { ByteString::try_from(p.clone())? } else { ByteString::default() };
         let client_id = id.client_id.as_ref();
         let username = id.username.as_ref().map(|n| n.as_ref()).unwrap_or("");
         let remote_addr = id.remote_addr.map(|addr| addr.ip().to_string()).unwrap_or_default();
+        // Certificate placeholders resolve to an empty string when the
+        // connection did not present a client certificate, the listener does
+        // not collect certificate info, or the field is absent from the
+        // certificate - the same way %A and %t do when there is no ACL type.
+        let cert_common_name = cert.and_then(|c| c.common_name.as_deref()).unwrap_or("");
+        let cert_subject = cert.map(|c| c.subject.as_str()).unwrap_or("");
+        let cert_fingerprint = cert.and_then(|c| c.fingerprint_sha256.as_deref()).unwrap_or("");
         for v in params.values_mut() {
             *v = v.replace("%u", username);
             *v = v.replace("%c", client_id);
             *v = v.replace("%a", &remote_addr);
+            *v = v.replace("%N", listener);
             *v = v.replace("%P", &password);
+            *v = v.replace("%C", cert_common_name);
+            *v = v.replace("%D", cert_subject);
+            *v = v.replace("%F", cert_fingerprint);
             if let Some(protocol) = protocol {
                 let mut buffer = itoa::Buffer::new();
                 *v = v.replace("%r", buffer.format(protocol));
@@ -394,6 +421,7 @@ impl AuthHandler {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn request(
         &self,
         id: &Id,
@@ -401,6 +429,7 @@ impl AuthHandler {
         password: Option<&Password>,
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
+        cert: Option<&CertInfo>,
     ) -> Result<ResponseResult> {
         log::debug!("{:?} req_cfg.url.path(): {:?}", id, req_cfg.url.path());
         let (headers, timeout) = {
@@ -417,19 +446,20 @@ impl AuthHandler {
             };
             (headers, cfg.http_timeout)
         };
+        let listener = listener_name(&self.scx.listen_cfgs, id.lid());
 
         let auth_result = if req_cfg.is_get() {
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert, &listener)?;
             Self::http_get_request(&self.httpc, req_cfg.url, body, headers, timeout).await?
         } else if req_cfg.json_body() {
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert, &listener)?;
             Self::http_json_request(&self.httpc, req_cfg.url, req_cfg.method, body, headers, timeout).await?
         } else {
             //form body
             let body = &mut req_cfg.params;
-            Self::replaces(body, id, password, protocol, sub_or_pub)?;
+            Self::replaces(body, id, password, protocol, sub_or_pub, cert, &listener)?;
             Self::http_form_request(&self.httpc, req_cfg.url, req_cfg.method, body, headers, timeout).await?
         };
         log::debug!("auth_result: {auth_result:?}");
@@ -447,6 +477,7 @@ impl AuthHandler {
                     connect_info.password(),
                     Some(connect_info.proto_ver()),
                     None,
+                    connect_info.cert(),
                 )
                 .await
             {
@@ -500,13 +531,18 @@ impl AuthHandler {
     #[inline]
     async fn acl(
         &self,
-        id: &Id,
+        session: &Session,
         protocol: Option<u8>,
         sub_or_pub: Option<(ACLType, &TopicName)>,
     ) -> (Permission, Cacheable) {
         let acl_req = self.cfg.read().await.http_acl_req.clone();
         if let Some(req) = acl_req {
-            match self.request(id, req, None, protocol, sub_or_pub).await {
+            let id = &session.id;
+            // Fetched only once an ACL request is configured: with
+            // `http_acl_req` unset this path is never reached, and the
+            // connect info lookup would be wasted on every publish.
+            let cert = session.connect_info().await.ok().and_then(|ci| ci.cert().cloned());
+            match self.request(id, req, None, protocol, sub_or_pub, cert.as_ref()).await {
                 Ok(acl_res) => {
                     log::debug!("acl result: {acl_res:?}");
                     (acl_res.permission, acl_res.cacheable)
@@ -587,7 +623,7 @@ impl Handler for AuthHandler {
                 //Permission, Cacheable
                 let (acl_res, _) = self
                     .acl(
-                        &session.id,
+                        session,
                         session.protocol().await.ok(),
                         Some((ACLType::Sub, &subscribe.topic_filter)),
                     )
@@ -641,7 +677,7 @@ impl Handler for AuthHandler {
                 } else {
                     //Permission, Cacheable
                     let (acl_res, cacheable) = self
-                        .acl(&session.id, session.protocol().await.ok(), Some((ACLType::Pub, &publish.topic)))
+                        .acl(session, session.protocol().await.ok(), Some((ACLType::Pub, &publish.topic)))
                         .await;
                     if let Some(tm) = cacheable {
                         let expire = if tm < 0 { tm } else { timestamp_millis() + tm };
@@ -699,4 +735,70 @@ fn new_reqwest_client() -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| anyhow!(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmqtt::net::Builder;
+    use rmqtt::types::{ClientId, UserName};
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    fn id(lid: ListenerId, remote: Option<&str>) -> Id {
+        Id::new(
+            1,
+            lid,
+            Some(SocketAddr::from(([0, 0, 0, 0], lid))),
+            remote.map(|a| a.parse().unwrap()),
+            ClientId::from("c1"),
+            Some(UserName::from("u1")),
+        )
+    }
+
+    fn render(template: &str, id: &Id, listener: &str) -> String {
+        let mut params = HashMap::default();
+        params.insert("v".to_owned(), template.to_owned());
+        AuthHandler::replaces(&mut params, id, None, Some(4), None, None, listener).unwrap();
+        params.remove("v").unwrap()
+    }
+
+    fn listeners(entries: &[(ListenerId, &str)]) -> DashMap<ListenerId, ListenerConfig> {
+        let map = DashMap::default();
+        for (lid, name) in entries {
+            map.insert(*lid, Arc::new(Builder::new().name(*name)));
+        }
+        map
+    }
+
+    #[test]
+    fn listener_name_is_the_configured_name() {
+        let cfgs = listeners(&[(1883, "external/tcp"), (8884, "proxy/tls")]);
+        assert_eq!(listener_name(&cfgs, 1883), "external/tcp");
+        assert_eq!(listener_name(&cfgs, 8884), "proxy/tls");
+    }
+
+    #[test]
+    fn listener_name_is_empty_for_an_unknown_listener() {
+        let cfgs = listeners(&[(1883, "external/tcp")]);
+        assert_eq!(listener_name(&cfgs, 9999), "");
+    }
+
+    #[test]
+    fn placeholder_renders_the_listener_name() {
+        let id = id(8884, Some("203.0.113.7:51000"));
+        assert_eq!(render("%N", &id, "proxy/tls"), "proxy/tls");
+    }
+
+    #[test]
+    fn placeholder_is_empty_when_the_name_is_unknown() {
+        let id = id(8884, Some("203.0.113.7:51000"));
+        assert_eq!(render("%N", &id, ""), "");
+    }
+
+    #[test]
+    fn placeholder_does_not_disturb_other_placeholders() {
+        let id = id(8884, Some("203.0.113.7:51000"));
+        assert_eq!(render("%u|%c|%a|%N|%r", &id, "proxy/tls"), "u1|c1|203.0.113.7|proxy/tls|4");
+    }
 }
