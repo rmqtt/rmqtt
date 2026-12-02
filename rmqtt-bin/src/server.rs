@@ -239,6 +239,7 @@ fn config_builder(cfg: &Listener) -> Builder {
         .tls_cert(cfg.cert.clone())
         .tls_key(cfg.key.clone())
         .tls_client_ca_certs(cfg.client_ca_certs.clone())
+        .tls_crl(cfg.crl.clone())
         .limit_subscription(cfg.limit_subscription)
         .proxy_protocol(cfg.proxy_protocol)
         .proxy_protocol_timeout(cfg.proxy_protocol_timeout)

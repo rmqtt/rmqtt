@@ -304,6 +304,10 @@ pub struct ListenerInner {
     pub cert: Option<String>,
     pub key: Option<String>,
     pub client_ca_certs: Option<String>,
+    /// Certificate Revocation List file (PEM, one or more `X509 CRL` blocks,
+    /// or a single DER CRL) checked against client certificates when
+    /// `cross_certificate` is enabled.
+    pub crl: Option<String>,
 
     #[serde(default)]
     pub limit_subscription: bool,
@@ -369,6 +373,7 @@ impl Default for ListenerInner {
             cert: None,
             key: None,
             client_ca_certs: None,
+            crl: None,
             limit_subscription: false,
             proxy_protocol: false,
             proxy_protocol_timeout: ListenerInner::proxy_protocol_timeout_default(),

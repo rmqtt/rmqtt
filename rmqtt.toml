@@ -329,6 +329,10 @@ listener.tls.external.key = "./rmqtt-bin/rmqtt.key"
 #listener.tls.external.key = "./rmqtt-bin/rmqtt.key"
 #listener.tls.external.client_ca_certs = "./rmqtt-bin/rmqtt.fullchain.pem"
 
+#CRL file (PEM or DER) checked against client certificates; requires cross_certificate.
+#Every certificate in the chain is checked, so include a CRL from each CA and intermediate.
+#listener.tls.external.crl = "./rmqtt-bin/rmqtt.crl.pem"
+
 ##--------------------------------------------------------------------
 ## MQTT/WebSocket - External WebSocket Listener for MQTT Protocol
 listener.ws.external.addr = "0.0.0.0:8080"
@@ -342,6 +346,7 @@ listener.wss.external.key = "./rmqtt-bin/rmqtt.key"
 #listener.wss.external.cross_certificate = true
 #listener.wss.external.cert = "./rmqtt-bin/rmqtt.fullchain.pem"
 #listener.wss.external.key = "./rmqtt-bin/rmqtt.key"
+#listener.wss.external.crl = "./rmqtt-bin/rmqtt.crl.pem"
 
 ##--------------------------------------------------------------------
 ## MQTT/QUIC - External QUIC Listener for MQTT Protocol, (TLSv1.3)
@@ -361,3 +366,4 @@ listener.quic.external.key = "./rmqtt-bin/rmqtt.key"
 #listener.quic.external.cross_certificate = true
 #listener.quic.external.cert = "./rmqtt-bin/rmqtt.fullchain.pem"
 #listener.quic.external.key = "./rmqtt-bin/rmqtt.key"
+#listener.quic.external.crl = "./rmqtt-bin/rmqtt.crl.pem"

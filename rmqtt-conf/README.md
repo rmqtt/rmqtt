@@ -141,6 +141,7 @@ Fields via `Deref<Target = ListenerInner>`:
 | `cert` | `Option<String>` | `None` | TLS cert file path |
 | `key` | `Option<String>` | `None` | TLS key file path |
 | `client_ca_certs` | `Option<String>` | `None` | Client CA cert file |
+| `crl` | `Option<String>` | `None` | Certificate Revocation List file (PEM, one or more `X509 CRL` blocks, or one DER CRL) checked against client certificates; requires `cross_certificate` |
 | `limit_subscription` | `bool` | `false` | Enable subscription limit |
 | `proxy_protocol` | `bool` | `false` | Enable PROXY protocol v1/v2 |
 | `proxy_protocol_timeout` | `Duration` | `5s` | PROXY header read timeout |
