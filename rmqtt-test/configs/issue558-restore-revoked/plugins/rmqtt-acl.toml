@@ -1,18 +1,24 @@
 ##--------------------------------------------------------------------
 ## rmqtt-acl — fixture for GitHub issue #558, phase 2 (revoked)
-## (rmqtt-test/src/tests/functional/issue558_restore_shared_v5.rs)
+## (rmqtt-test/src/tests/functional/issue558_restore_shared_v5.rs and
+##  rmqtt-test/src/tests/functional/issue558_shared_revocation_v5.rs)
 ##--------------------------------------------------------------------
 ## Bob keeps only `public/#`: a fresh `secret/shared/#` or
 ## `$share/g/secret/shared/#` SUBSCRIBE falls through to the trailing
 ## `deny all` and is refused. His *persisted* subscription from phase 1 is
-## rebuilt from sled without consulting this file - that is the gap the case
-## pins down.
+## rebuilt from sled without consulting this file - that is the gap the cases
+## pin down.
+##
+## `carol` is entitled to the inner filter on purpose: phase 3 needs a member
+## that *should* receive the work, so that "bob receives" can be turned into
+## "the authorized consumer loses N of M copies" instead of a bare leak.
 
 disconnect_if_pub_rejected = true
 
 rules = [
     ["allow", "all", "connect"],
     ["allow", { user = "alice" }, "pubsub", ["#"]],
+    ["allow", { user = "carol" }, "pubsub", ["secret/shared/#"]],
     ["allow", { user = "bob" }, "pubsub", ["public/#"]],
     ["deny", "all", "pubsub", ["#"]]
 ]
