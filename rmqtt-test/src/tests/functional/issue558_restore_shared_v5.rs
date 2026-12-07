@@ -169,6 +169,20 @@ impl TestCase for Issue558RestoredSharedMemberSurvivesRevocationV5Test {
 
         let rt = tokio::runtime::Runtime::new().unwrap();
         let result = rt.block_on(async {
+            // The scheduler only switches broker config at (sub-)suite
+            // boundaries, and `issue558_shared_revocation_v5` leaves the broker
+            // on the revoked twin: make sure phase 1 starts from the granted
+            // rule set no matter what ran before this case.
+            if let Some(granted) = granted_config() {
+                ctx.ensure_broker_config(&granted, Some(BROKER_ADDR))?;
+                if !ctx.broker_healthy() {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if !ctx.broker_healthy() {
+                        bail!("broker not healthy after switching to the granted fixture");
+                    }
+                }
+            }
+
             let timeout = ctx.config.connect_timeout;
             let uid = uuid::Uuid::new_v4().simple().to_string();
             let bob_id = format!("issue558-restore-bob-{uid}");

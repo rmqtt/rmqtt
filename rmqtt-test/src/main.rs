@@ -1086,6 +1086,7 @@ fn build_functional_v5_suite() -> TestSuite {
     // `configs/issue558-acl-*` fixtures (own ports 1911 / 1912).
     use tests::functional::issue558_acl_shared_v5::*;
     use tests::functional::issue558_restore_shared_v5::*;
+    use tests::functional::issue558_shared_revocation_v5::*;
 
     let mut suite = TestSuite::new("functional_v5");
     suite.add(ConnectV5Test);
@@ -1327,6 +1328,16 @@ fn build_functional_v5_suite() -> TestSuite {
     // restart and keeps consuming. Fixtures: configs/issue558-restore-granted/
     // (1913) and configs/issue558-restore-revoked/ (1914), one sled store.
     suite.add(Issue558RestoredSharedMemberSurvivesRevocationV5Test);
+    // Issue #558, phase 3 on the same restore path: what the stale membership
+    // costs the *group*. A revoked-but-restored member takes its round-robin
+    // share of the single-copy stream (#1) and, while offline, banks messages
+    // that replay on resume without any SUBSCRIBE (#2) - both ExpectedFail
+    // until restore-time re-authorization lands. #3 is the positive control:
+    // a clean_start reconnect discards the stale session and carol gets the
+    // whole stream. Fixtures: configs/issue558-restore-{granted,revoked}.
+    suite.add(Issue558RevokedMemberSplitsSharedLoadV5Test);
+    suite.add(Issue558RevokedOfflineMemberBanksSharedMessagesV5Test);
+    suite.add(Issue558CleanStartReconnectDropsStaleSharedMemberV5Test);
     suite
 }
 

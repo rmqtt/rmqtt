@@ -181,7 +181,9 @@ configs/
                              # for both the plain and the shared form (1912 / 5412 / 6062)
   issue558-restore-granted/  # issue #558 on the restore path, phase 1: grant in place,
                              # session persisted to sled (1913 / 5413 / 11913)
-  issue558-restore-revoked/  # phase 2: same sled store, same listener, bob revoked (1913)
+  issue558-restore-revoked/  # phase 2: same sled store, same listener, bob revoked (1913);
+                             # phase 3 reuses the pair to price the stale membership
+                             # (split load, offline banking) plus a clean_start control
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -267,7 +269,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (125 cases) — MQTT 5.0
+### `functional_v5` (128 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -302,7 +304,7 @@ and boundary scenarios:
 | Message storage (the `plugin-msg-store` config) | `plugin_msg_store_replays_to_later_subscriber` — a message published while **nobody** was subscribed is replayed when a client subscribes afterwards (`storage.type = "ram"`, no retainer in the fixture), and the replayed copy carries `message_expiry_interval <= 60`; `plugin_msg_store_drops_expired_message` — a message with `Message Expiry Interval = 1s` is gone after 2.5s, followed by a positive-control publish that proves the subscription was live all along |
 | Listener quotas and `$limit`/`$exclusive` (the `plugin-limits` config) | `plugin_limit_max_subscriptions` — the 3rd filter of one session is refused in the SUBACK and never matches, while a granted filter still delivers; `plugin_limit_max_topic_levels` — a 4-level filter is refused, a 3-level one granted; `plugin_limit_max_qos_allowed` — a QoS 2 request is granted as **QoS 1** (SUBACK 0x01) and delivered at QoS 1; `plugin_limit_subscription_forms` — `$limit/1/lk/x` and `$exclusive/lk/y` each admit exactly one subscriber (the second is refused) and both prefixes are stripped, so the plain topic is what gets published. Refusals are asserted as "not granted" plus "no routing effect", because `Session::subscribes_v5` currently collapses every per-filter error to `UnspecifiedError` (0x80) rather than `QuotaExceeded` (0x97) |
 | ACL revocation vs shared-group membership (the `issue558-acl-granted` / `issue558-acl-revoked` configs, issue #558) | `issue558_shared_member_does_not_starve_plain_subscriber_v5` — Alice holds the plain filter and Bob+Carol the `$share/g/...` form of the same inner filter; 4 publishes arrive as `alice=4, bob+carol=4` (exactly one copy per message, both members used), so a shared member cannot consume a plain subscriber's copy; `issue558_shared_subscribe_reason_code_v5` — after the revocation Bob's shared **and** plain filters both fail with **0x80** (`UnspecifiedError`, the single `rmqtt-acl` failure code — 135 only comes from the core `AuthInfo` rules), while `public/#` and Alice's shared filter stay granted; `issue558_acl_reload_refused_v5` — `PUT /api/v1/plugins/1/rmqtt-acl/config/reload` answers **503** (plugin registered immutable) and does not swap the rule set; `issue558_acl_sees_stripped_filter_v5` — a grant written only as `$share/g/...` authorizes nothing, because the hook is handed the stripped inner filter |
-| Restore-time re-authorization (the `issue558-restore-granted` / `issue558-restore-revoked` configs, issue #558, 🐞 expected-fail) | `issue558_restored_shared_member_survives_revocation_v5` — bob subscribes `$share/g/...` while the grant is in place (`clean_start = 0`, SEI 3600), the broker is then restarted onto the **revoked** rule set on the same sled directory and the same listener address; bob reconnects with `session_present = 1`, his fresh SUBSCRIBE is refused with 0x80, and he still receives **4/4** shared messages. The subscription comes back from `rebuild_offline_sessions`, which calls `router.add` without an ACL check, and a client that reconnects with a present session never re-subscribes. Alice keeps getting her own 4 plain copies, so the loss is the group's work item, not her delivery |
+| Restore-time re-authorization (the `issue558-restore-granted` / `issue558-restore-revoked` configs, issue #558, 🐞 expected-fail) | `issue558_restored_shared_member_survives_revocation_v5` — bob subscribes `$share/g/...` while the grant is in place (`clean_start = 0`, SEI 3600), the broker is then restarted onto the **revoked** rule set on the same sled directory and the same listener address; bob reconnects with `session_present = 1`, his fresh SUBSCRIBE is refused with 0x80, and he still receives **4/4** shared messages. The subscription comes back from `rebuild_offline_sessions`, which calls `router.add` without an ACL check, and a client that reconnects with a present session never re-subscribes. Alice keeps getting her own 4 plain copies, so the loss is the group's work item, not her delivery; `issue558_revoked_member_splits_shared_load_v5` — the same restart, but `carol` (entitled to the inner filter under the new rules) joins the group afterwards, so the leak is measured as lost work instead of a bare recv: 4 publishes arrive as `alice=4, carol=2, bob=2`, i.e. half of the single-copy stream goes to a client whose grant is gone; `issue558_revoked_offline_member_banks_shared_messages_v5` — bob never reconnects, yet the restored membership alone makes the broker bank **4/4** shared messages in his offline queue and replay them on resume, without a single SUBSCRIBE being checked against the new rules; `issue558_clean_start_reconnect_drops_stale_shared_member_v5` — positive control (not expected-fail): `clean_start = 1` (the `DELETE /api/v1/clients/{id}` effect) discards the stale session, bob's fresh SUBSCRIBE is refused with 0x80, and carol takes all 4 copies |
 
 > **Expected-fail cases (🐞)**: they execute fully but assert behaviors the
 > broker does not implement yet (registered conformance gaps). A failure is
@@ -311,8 +313,8 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 125 cases: the default-config group runs 107 of them and
-> the other 18 need a different broker config, so they are split into eleven
+> `functional_v5` totals 128 cases: the default-config group runs 107 of them and
+> the other 21 need a different broker config, so they are split into eleven
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
@@ -320,9 +322,9 @@ and boundary scenarios:
 > `functional_v5@plugin-msg-store` (2), `functional_v5@plugin-limits` (4),
 > `functional_v5@issue558-acl-granted` (3),
 > `functional_v5@issue558-acl-revoked` (1) and
-> `functional_v5@issue558-restore-granted` (1).
+> `functional_v5@issue558-restore-granted` (4).
 > A full `--suites functional_v5` run reports
-> `Total: 125 | Passed: 118 | Failed: 0 | Skipped: 1 | ExpectedFail: 4 | Info: 2`
+> `Total: 128 | Passed: 119 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > — no bare failures left:
 > `topic_alias_v5_over_max`, the last one, flipped to PASS once the Topic Alias
 > Maximum the Server advertises started being enforced (see below).
