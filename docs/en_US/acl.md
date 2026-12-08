@@ -138,6 +138,13 @@ The rules in the `rmqtt-acl.toml` file are matched from top to bottom in writing
     * `{ user = "dashboard", password = "123456", superuser = true }`：Indicates that the rule is effective for users
       with * Username * as "dashboard" and * Password * as "123456"; Superuser indicates that this user is a superuser
       and will skip authentication when publish/subscribe to messages.
+    * `{ user = "dashboard", password_file = "/run/secrets/acl_dashboard" }`: Same as `password`, but the password is
+      read from the file at startup (one trailing newline is stripped), so the secret stays out of the config file.
+    * `{ user = "dashboard", password_env = "ACL_DASHBOARD_PASSWORD" }`: Same as `password`, but the password is read
+      from the environment variable at startup. At most one of `password`, `password_file` and `password_env` may be
+      set; a missing file or unset variable fails plugin startup. The secret is read whenever the rules are
+      parsed: at startup, and on a config reload where `rmqtt-acl` is registered as mutable. The stock `rmqtt`
+      binary registers it immutable (see "Changing ACL rules"), so there a changed secret needs a restart.
     * `{ clientid = "dashboard" }`: The rule only takes effect for users whose ClientId is dashboard
     * `{ ipaddr = "127.0.0.1" }`: The rule only takes effect for users whose Source Address is "127.0.0.1"
     * `{ protocol = 4 }`: The rule only takes effect for users of MQTT protocol version 4 (3.1.1). MQTT protocol version: 3 = 3.1, 4 = 3.1.1, or 5 = 5.0
@@ -167,7 +174,8 @@ Rule matching details:
   but no topic does, evaluation continues with the next rule. (Rules that apply
   to CONNECT have no topic condition, so the user condition alone decides.)
 - `password` is only compared for `allow` rules. A `deny` rule matches by
-  username only and ignores any configured `password`.
+  username only and ignores any configured `password`, `password_file` or
+  `password_env` (the file or variable is not read).
 
 ## Changing ACL rules
 

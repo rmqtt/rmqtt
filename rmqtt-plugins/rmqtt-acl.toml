@@ -10,6 +10,10 @@ disconnect_if_pub_rejected = true
 rules = [
     #["deny", "all", "subscribe", ["test/nosubscribe"]],
     ["allow", { user = "dashboard" }, "subscribe", ["$SYS/#"]],
+    ## Passwords can be inline (password = "..."), or read at startup from a
+    ## file or an environment variable to keep them out of this file:
+    #["allow", { user = "admin", password_file = "/run/secrets/acl_admin", superuser = true }, "connect"],
+    #["allow", { user = "admin", password_env = "ACL_ADMIN_PASSWORD", superuser = true }, "connect"],
     ["allow", { ipaddr = "127.0.0.1" }, "pubsub", ["$SYS/#", "#"]],
     ["deny", "all", "subscribe", ["$SYS/#", { eq = "#" }]],
     ## The rule below OMITS the action column, which resolves to ALL operations,

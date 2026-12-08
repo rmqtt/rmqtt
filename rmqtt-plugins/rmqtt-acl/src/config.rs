@@ -416,6 +416,37 @@ impl std::convert::TryFrom<&serde_json::Value> for Access {
     }
 }
 
+/// Resolves the rule password from at most one of `password`, `password_file`
+/// or `password_env`. Errors name the key, path or variable, never the secret.
+fn rule_password(map: &serde_json::Map<String, Value>) -> Result<Option<RedactedPassword>> {
+    let mut keys =
+        ["password", "password_file", "password_env"].into_iter().filter_map(|k| Some((k, map.get(k)?)));
+    let Some((key, value)) = keys.next() else {
+        return Ok(None);
+    };
+    if keys.next().is_some() {
+        return Err(anyhow!("only one of password, password_file and password_env may be set"));
+    }
+    let value = value.as_str().ok_or_else(|| anyhow!("{key} must be a string"))?;
+    let password = match key {
+        "password" => value.to_owned(),
+        "password_file" => {
+            let mut s = std::fs::read_to_string(value)
+                .map_err(|e| anyhow!("cannot read password_file \"{value}\": {e}"))?;
+            // secret files usually end in a newline that is not part of the password
+            if s.ends_with('\n') {
+                s.pop();
+                if s.ends_with('\r') {
+                    s.pop();
+                }
+            }
+            s
+        }
+        _ => std::env::var(value).map_err(|e| anyhow!("cannot read password_env {value:?}: {e}"))?,
+    };
+    Ok(Some(RedactedPassword(Password::from(password))))
+}
+
 fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
     let err_msg = format!("ACL Rule config error, user config is {:?}", redact(user_cfg.clone()));
     let users = match user_cfg {
@@ -428,7 +459,6 @@ fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
         }
         Value::Object(map) => {
             let name = map.get("user").and_then(|v| v.as_str());
-            let password = map.get("password");
             let superuser = map.get("superuser").and_then(|v| v.as_bool());
             let clientid = map.get("clientid").and_then(|v| v.as_str());
             let ipaddr = map.get("ipaddr").and_then(|v| v.as_str());
@@ -438,11 +468,7 @@ fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
             if let Some(name) = name {
                 match access {
                     Access::Allow => {
-                        let password = match password {
-                            Some(Value::String(p)) => Some(RedactedPassword(Password::from(p.to_owned()))),
-                            None => None,
-                            _ => return Err(anyhow!(err_msg)),
-                        };
+                        let password = rule_password(map).map_err(|e| anyhow!("{err_msg}: {e}"))?;
                         let superuser = superuser.unwrap_or_default();
                         users.push(User::Username(UserName::from(name), password, superuser));
                     }
@@ -576,5 +602,64 @@ mod tests {
             let err = PluginConfig::parse_rules(json!([rule])).unwrap_err().to_string();
             assert!(!err.contains(SECRET), "{err}");
         }
+    }
+
+    fn parse(user: Value, access: &str) -> Result<(Vec<Rule>, Value)> {
+        PluginConfig::parse_rules(json!([[access, user, "connect"]]))
+    }
+
+    fn matches(rules: &[Rule], password: &str) -> bool {
+        let id = Id::new(1, 0, None, None, ClientId::from("c"), Some(UserName::from("u")));
+        rules[0].hit(&id, Some(&Password::from(password.to_owned())), None, true).0
+    }
+
+    fn temp_path(name: &str) -> String {
+        std::env::temp_dir()
+            .join(format!("rmqtt-acl-test-{}-{name}", std::process::id()))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn password_file_strips_one_trailing_newline() {
+        let path = temp_path("file");
+        std::fs::write(&path, format!("{SECRET}\n")).unwrap();
+        let (rules, json) = parse(json!({"user": "u", "password_file": path}), "allow").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches(&rules, SECRET));
+        assert!(!matches(&rules, &format!("{SECRET}\n")));
+        let json = json.to_string();
+        assert!(json.contains("password_file") && !json.contains(SECRET), "{json}");
+    }
+
+    #[test]
+    fn password_env_is_read() {
+        let var = "RMQTT_ACL_TEST_PASSWORD_ENV";
+        std::env::set_var(var, SECRET);
+        let (rules, _) = parse(json!({"user": "u", "password_env": var}), "allow").unwrap();
+        assert!(matches(&rules, SECRET));
+        assert!(!matches(&rules, "wrong"));
+    }
+
+    #[test]
+    fn missing_sources_are_errors_naming_them() {
+        let path = temp_path("missing");
+        let err = parse(json!({"user": "u", "password_file": path}), "allow").unwrap_err().to_string();
+        assert!(err.contains(&path), "{err}");
+        let var = "RMQTT_ACL_TEST_PASSWORD_ENV_UNSET";
+        let err = parse(json!({"user": "u", "password_env": var}), "allow").unwrap_err().to_string();
+        assert!(err.contains(var), "{err}");
+    }
+
+    #[test]
+    fn more_than_one_password_source_is_an_error() {
+        let user = json!({"user": "u", "password": SECRET, "password_file": temp_path("both")});
+        let err = parse(user, "allow").unwrap_err().to_string();
+        assert!(err.contains("only one of") && !err.contains(SECRET), "{err}");
+    }
+
+    #[test]
+    fn deny_rule_ignores_password_file() {
+        assert!(parse(json!({"user": "u", "password_file": temp_path("deny")}), "deny").is_ok());
     }
 }
