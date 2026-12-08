@@ -174,6 +174,28 @@ configs/
   issue558-restore-revoked/  # 阶段 2：同一 sled 目录、同一监听地址，bob 已撤销（1913）；
                              # 阶段 3 复用这一对夹具量化陈旧成员的代价（摊分负载、
                              # 离线囤积），并附一个 clean_start 正向对照
+  issue-acl-placeholder/     # 2026-12-04 安全报告：报告者 `dev/%c/#` 规则集原样，
+                             # 两个具名账号、禁用匿名（1914 MQTT / 5415 gRPC）
+  issue-acl-placeholder-user/  # 同一缺陷走 `%u`：`ipaddr` Connect 规则放行，
+                             # 让客户端自选的 username 能命中 `user/%u/#`（1917 / 5417）
+  issue-session-takeover/    # 2026-12-04 安全报告：每账号 `home/<user>/#` + `deny all`，
+                             # 持久会话，用于跨用户名会话接管复现（1916 / 5416）
+  issue-acl-core-placeholder/  # 内置 ACL 路径：只启 `rmqtt-auth-http`，mock 后端返回
+                             # `dev/${clientid}/#` + `deny all`，由 `AuthInfo` 里的规则
+                             # 数组决定（1918 / 5418，mock 鉴权在 19018）
+  issue-acl-autosub/         # 自动订阅路径：只启 `rmqtt-auto-subscription`，规则为
+                             # `as/${clientid}/#`，`+` 的 client id 必须被跳过
+                             # （1919 / 5419）
+  issue-session-takeover-anon/     # 缺陷②边界：CONNECT 全放行 + `home/#` 全授权，
+                             # 只有用户名比较能拒绝"匿名↔具名"接管（1920 / 5420）
+  issue-session-takeover-rotate/   # 缺陷②边界：`alice` 可带任意密码连接（凭证轮换），
+                             # 同用户名必须仍能恢复会话（1921 / 5421）
+  issue-session-takeover-storage/  # 缺陷②的重启面：sled 持久会话，由
+                             # `rebuild_offline_sessions` 重建（1922 / 5422）
+  issue-topic-rewrite-placeholder/ # 缺陷①的主题重写面：`sraw/#`/`praw/#` →
+                             # `x/${clientid}/y`、`uraw/#` → `u/${username}/y`，
+                             # 以及占位符置末的 `wraw/#` → `w/${clientid}`、
+                             # `hraw/#` → `h/${username}`（1923 / 5423）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -223,7 +245,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（132 个用例）— MQTT 3.1.1
+### functional_v311（162 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -251,7 +273,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 
-### functional_v5（128 个用例）— MQTT 5.0
+### functional_v5（133 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -293,18 +315,48 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 128 个用例：默认配置组运行其中 107 个，其余 21 个因需要不同的
-> broker 配置，构建时按配置拆分为 11 个子套件（见上方「Broker 配置」章节）：
+> functional_v5 共 133 个用例：默认配置组运行其中 107 个，其余 26 个因需要不同的
+> broker 配置，构建时按配置拆分为 16 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
 > `functional_v5@flapping`（2）、`functional_v5@flapping-order`（1）、
 > `functional_v5@plugin-msg-store`（2）、`functional_v5@plugin-limits`（4）、
-> `functional_v5@issue558-acl-granted`（3）、`functional_v5@issue558-acl-revoked`（1）
-> 与 `functional_v5@issue558-restore-granted`（4）。
-> 全量 `--suites functional_v5` 运行的汇总为
-> `Total: 128 | Passed: 119 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
-> —— 已无裸失败；最后那处红灯 `topic_alias_v5_over_max`，在服务端开始执行自己广播出去的
-> Topic Alias Maximum 之后转为 PASS（见下方说明）。
+> `functional_v5@issue558-acl-granted`（3）、`functional_v5@issue558-acl-revoked`（1）、
+> `functional_v5@issue558-restore-granted`（4）、
+> `functional_v5@issue-acl-placeholder`（1）、
+> `functional_v5@issue-acl-placeholder-user`（1）与
+> `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）。
+> 全量 `--suites functional_v5` 的汇总为
+> `Total: 133 | Passed: 124 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> —— 已无裸失败：15 个占位符复现与 3 个接管复现全部通过（见下），
+> `topic_alias_v5_over_max` 也在服务端开始执行自己广播出去的 Topic Alias Maximum
+> 之后转绿。
+
+> **安全报告复现用例（外部报告，2026-12-04）。** 共 36 个：`functional_v311` 30 个、
+> `functional_v5` 5 个、`chaos` 1 个（跨节点那条，自己起两个广播节点），钉住两条报告结论：`security_acl_placeholder_*`（24 个）证明
+> `%c`/`%u` 的值若恰好是通配级（`+`，末级的 `#`，或 `/` 分段后某段为 `+`）、含 `/`、
+> 级内混有 `+`/`#`（`a+b`）、或缺值/空串，会把"每设备一条"的规则放大/折叠到别人的子树 ——
+> **读与写两侧都覆盖**，路径含 filter、`eq`、多占位符、`$` 前缀身份、内置 ACL 的
+> `${clientid}`、自动订阅的 `${clientid}`，以及主题重写的 `${clientid}`/`${username}`
+> （`rmqtt-topic-rewrite` 的 `dest_topic`，拼出来的值本身就是改写后的 filter/topic）。
+> **这 24 个已修复并通过**：替换值不是单个字面级时拒绝替换（该规则不匹配
+> 任何主题 / 该条自动订阅被跳过），由后面的 `deny` 兜底决定（返回错误反而会让整批规则被
+> 丢弃、`AuthInfo` 为空）。
+> `security_session_takeover_*`（12 个：4 个复现 —— 两个协议的离线接管、在线接管、拒绝后重连
+> —— 加两个协议的 `clean_session = 1` 边界锁、2 个 `*_same_user_control_*` 正向对照、
+> 匿名↔具名一对、密码轮换锁、**重启后由 `rebuild_offline_sessions` 从 sled 重建的会话**，
+> 以及 `chaos` 里一条**跨节点**用例（会话在另一节点，用户名只能来自 kick 返回的
+> `OfflineInfo`，即 B2））证明不同用户名接管持久会话时 broker 曾回
+> `session_present = 1` 并交出前一个用户的离线与后续消息 —— **已修复**：现在在 `kick`
+> **之前**就以 `0x05`（v3.1.1）/`0x87`（v5）拒绝，在线会话不会被断开、已存会话也不被破坏；
+> `clean_start = 1` 仍允许接管但不交接任何状态；同用户（含换密码）的对照照常恢复。
+> 夹具：`configs/issue-acl-placeholder/`（MQTT 1914）、
+> `configs/issue-acl-placeholder-user/`（1917）、
+> `configs/issue-acl-core-placeholder/`（1918 + mock 鉴权 19018）、
+> `configs/issue-session-takeover/`（1916）、
+> `configs/issue-acl-autosub/`（1919）、
+> `configs/issue-session-takeover-anon/`（1920）与
+> `configs/issue-session-takeover-rotate/`（1921）。
 
 > **issue #513 相关的四个用例刻意不标 expected-fail（🐞）。** 它们各自断言规范要求
 > 的行为：保留消息的 `Message Expiry Interval` 必须扣除其在保留存储中的停留时间

@@ -1,0 +1,82 @@
+##--------------------------------------------------------------------
+## rmqttd config — external security report 2026-12-04, finding 1, `%u` face
+##
+## Same defect as `issue-acl-placeholder`, reached through the username
+## instead of the client id. The reporter's rule set pins the username with
+## its two Connect rules, so `%u` cannot be exercised there; here any client
+## on loopback may connect with any username and a single `user/%u/#` pub/sub
+## rule must still isolate one user per subtree.
+##
+## Ports: MQTT 1917 / gRPC 5417 — this fixture owns them; the neighbours are
+## bridge-egress-mqtt on MQTT 1915 + gRPC 5395 and issue558-restore-* on
+## gRPC 5414.
+##
+## `plugins.dir` / `log.dir` carry placeholders: `tests::fixture_config()`
+## copies this directory into `target/test-fixtures/issue-acl-placeholder-user/`
+## and substitutes absolute paths.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+log.to = "console"
+log.level = "info"
+log.dir = "@@LOG_DIR@@"
+log.file = "issue-acl-placeholder-user.log"
+
+##--------------------------------------------------------------------
+## Plugins
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = ["rmqtt-acl"]
+plugins.disabled_default_startups = ["rmqtt-http-api"]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5417"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1917"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+## CONNECT is authorized by the fixture's `ipaddr` rule, so the clients in the
+## case authenticate without a password; anonymous access stays off to keep
+## the "signed-in client" precondition of the report.
+listener.tcp.external.allow_anonymous = false
+listener.tcp.external.session_expiry_interval = "2h"
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

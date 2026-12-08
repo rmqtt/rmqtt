@@ -513,6 +513,13 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::shared_strategies::*;
     use tests::functional::sys_topic::*;
     use tests::functional::topic_rewrite::*;
+    // External security report (2026-12-04): `%c`/`%u` placeholder expansion
+    // and cross-username session takeover. Own fixtures under
+    // `configs/issue-acl-placeholder*` / `configs/issue-session-takeover`.
+    use tests::functional::security_acl_placeholder::*;
+    use tests::functional::security_session_takeover::*;
+    use tests::functional::security_session_takeover_storage::*;
+    use tests::functional::security_topic_rewrite::*;
 
     let mut suite = TestSuite::new("functional_v311");
     suite.add(ConnectV311Test);
@@ -740,6 +747,44 @@ fn build_functional_v311_suite() -> TestSuite {
     // Fixture: configs/plugin-bridge-origin/.
     suite.add(PluginBridgeOriginDetectsMarkersTest);
     suite.add(PluginBridgeOriginIgnoresPlainClientIdTest);
+    // External security report (2026-12-04), findings 1 and 2. Every case
+    // asserts the *secure* behaviour, so it fails until the placeholder
+    // substitution is confined to one literal level and takeover compares the
+    // session's username with the new connection. Fixtures:
+    // configs/issue-acl-placeholder/ (1914), configs/issue-acl-placeholder-user/
+    // (1917), configs/issue-session-takeover/ (1916).
+    suite.add(AclPlaceholderClientIdPlusV311Test);
+    suite.add(AclPlaceholderClientIdSlashV311Test);
+    suite.add(AclPlaceholderClientIdHashV311Test);
+    suite.add(AclPlaceholderUsernamePlusV311Test);
+    suite.add(AclPlaceholderUsernameSlashV311Test);
+    suite.add(AclPlaceholderUsernameHashV311Test);
+    suite.add(AclPlaceholderUsernameAbsentV311Test);
+    suite.add(AclPlaceholderEqClientIdPlusV311Test);
+    suite.add(AclPlaceholderCoreAclV311Test);
+    suite.add(AclPlaceholderPublishDeniedV311Test);
+    suite.add(AclPlaceholderAutosubSkippedV311Test);
+    suite.add(AclPlaceholderUsernameEmptyV311Test);
+    suite.add(AclPlaceholderSpecialMixedV311Test);
+    suite.add(AclPlaceholderMultiPlaceholderV311Test);
+    suite.add(AclPlaceholderDollarClientIdV311Test);
+    suite.add(SessionTakeoverUsernameMismatchV311Test);
+    suite.add(SessionTakeoverSameUserControlV311Test);
+    suite.add(SessionTakeoverCleanStartAllowedV311Test);
+    suite.add(SessionTakeoverOnlineRefusedV311Test);
+    suite.add(SessionTakeoverRetryAfterRefusalV311Test);
+    suite.add(SessionTakeoverAnonymousMixV311Test);
+    suite.add(SessionTakeoverPasswordRotatedV311Test);
+    suite.add(SessionTakeoverStorageRebuildV311Test);
+    // Finding 1 through `rmqtt-topic-rewrite`: `${clientid}` / `${username}` in
+    // `dest_topic` must be one literal topic level as well.
+    suite.add(TopicRewriteSubscribeClientIdV311Test);
+    suite.add(TopicRewritePublishClientIdV311Test);
+    suite.add(TopicRewriteSubscribeUsernameV311Test);
+    suite.add(TopicRewriteSubscribeClientIdSlashV311Test);
+    suite.add(TopicRewriteSubscribeClientIdHashV311Test);
+    suite.add(TopicRewriteSubscribeUsernamePlusV311Test);
+    suite.add(TopicRewriteSubscribeUsernameHashV311Test);
     suite
 }
 
@@ -1087,6 +1132,11 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue558_acl_shared_v5::*;
     use tests::functional::issue558_restore_shared_v5::*;
     use tests::functional::issue558_shared_revocation_v5::*;
+    // External security report (2026-12-04), same fixtures as the v3.1.1
+    // cases: the placeholder substitution and the takeover path are shared by
+    // both protocol versions.
+    use tests::functional::security_acl_placeholder::*;
+    use tests::functional::security_session_takeover::*;
 
     let mut suite = TestSuite::new("functional_v5");
     suite.add(ConnectV5Test);
@@ -1338,6 +1388,15 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(Issue558RevokedMemberSplitsSharedLoadV5Test);
     suite.add(Issue558RevokedOfflineMemberBanksSharedMessagesV5Test);
     suite.add(Issue558CleanStartReconnectDropsStaleSharedMemberV5Test);
+    // External security report (2026-12-04): the `%c` case over MQTT 5.0 and
+    // the takeover pair (`0x87` NotAuthorized on refusal). Same fixtures as
+    // the v3.1.1 cases: configs/issue-acl-placeholder/ (1914) and
+    // configs/issue-session-takeover/ (1916).
+    suite.add(AclPlaceholderClientIdPlusV5Test);
+    suite.add(AclPlaceholderUsernameSlashV5Test);
+    suite.add(SessionTakeoverUsernameMismatchV5Test);
+    suite.add(SessionTakeoverSameUserControlV5Test);
+    suite.add(SessionTakeoverCleanStartAllowedV5Test);
     suite
 }
 
@@ -1396,6 +1455,7 @@ fn build_chaos_suite(iterations: usize) -> TestSuite {
     use tests::chaos::packet_loss::*;
     use tests::chaos::restart::*;
     use tests::functional::cluster_session_restart::*;
+    use tests::functional::security_session_takeover_cluster::*;
     use tests::functional::session_restart_stress::*;
     use tests::functional::session_storage_expired_cleanup::*;
     use tests::functional::session_storage_expired_cleanup_edge::*;
@@ -1411,6 +1471,10 @@ fn build_chaos_suite(iterations: usize) -> TestSuite {
     // cluster-broadcast and cluster-raft variants.
     suite.add(ClusterBroadcastRestartSessionRoutingTest);
     suite.add(ClusterRaftRestartSessionRoutingTest);
+    // External security report (2026-12-04), finding 2, cluster path: a
+    // cross-node takeover can only be refused through the kick's `OfflineInfo`
+    // (B2), because `entry.session()` is `None` for a remote session.
+    suite.add(SecuritySessionTakeoverClusterB2V311Test);
     // Whole-cluster restart variants (all nodes stopped, then brought back
     // up in order): broadcast and raft.
     suite.add(ClusterWholeRestartSessionRoutingBroadcastTest);

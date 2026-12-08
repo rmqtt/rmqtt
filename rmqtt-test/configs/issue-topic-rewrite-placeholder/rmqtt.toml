@@ -1,0 +1,78 @@
+##--------------------------------------------------------------------
+## rmqttd config — external security report 2026-12-04, finding 1,
+## the topic-rewrite path (`${clientid}` / `${username}` in `dest_topic`)
+##
+## Only `rmqtt-topic-rewrite` runs and every connection is allowed, so the only
+## thing that can change a subscription or a published topic is the rewrite
+## rule. That makes "did the identity get spliced into the filter" observable:
+## with a `+` client id the rule turns `raw/<x>` into `x/+/y`, i.e. a wildcard
+## over every other client's `x/<something>/y`.
+##
+## Ports: MQTT 1923 / gRPC 5423 (nearest: issue-session-takeover-storage on
+## 1922 / 5422).
+##
+## `plugins.dir` / `log.dir` carry placeholders substituted by
+## `tests::fixture_config()` into `target/test-fixtures/issue-topic-rewrite-placeholder/`.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+log.to = "console"
+log.level = "info"
+log.dir = "@@LOG_DIR@@"
+log.file = "issue-topic-rewrite-placeholder.log"
+
+##--------------------------------------------------------------------
+## Plugins
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = ["rmqtt-topic-rewrite"]
+plugins.disabled_default_startups = ["rmqtt-acl", "rmqtt-counter", "rmqtt-http-api"]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5423"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1923"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = true
+listener.tcp.external.session_expiry_interval = "2h"
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

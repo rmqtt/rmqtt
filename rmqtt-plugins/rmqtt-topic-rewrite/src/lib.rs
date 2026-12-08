@@ -194,7 +194,22 @@ impl TopicRewriteHandler {
                 DestTopicItem::Normal(normal) => new_topic.push_str(normal),
                 DestTopicItem::Clientid => {
                     if let Some(s) = s {
-                        new_topic.push_str(s.id.client_id.as_ref())
+                        let client_id = s.id.client_id.as_ref();
+                        // `dest_topic` becomes a topic name (or, on the subscribe
+                        // path, a filter) verbatim: a `+` / `#` / `/` in the value
+                        // would turn it into a wildcard or move it into another
+                        // client's subtree. Skip the rule instead of rewriting.
+                        if !rmqtt::topic::is_literal_topic_level(client_id) {
+                            log::warn!(
+                                "{:?} topic rewrite skipped, client id is not a single literal \
+                                 topic level, source_topic_filter: {}, dest_topic: {}",
+                                s.id,
+                                r.source_topic_filter,
+                                r.dest_topic
+                            );
+                            return None;
+                        }
+                        new_topic.push_str(client_id)
                     } else {
                         log::info!(
                             "session is not exist, source_topic_filter: {}, dest_topic: {}, input topic: {}",
@@ -208,6 +223,16 @@ impl TopicRewriteHandler {
                 DestTopicItem::Username => {
                     if let Some(s) = s {
                         if let Some(name) = s.username() {
+                            if !rmqtt::topic::is_literal_topic_level(name.as_ref()) {
+                                log::warn!(
+                                    "{:?} topic rewrite skipped, username is not a single literal \
+                                     topic level, source_topic_filter: {}, dest_topic: {}",
+                                    s.id,
+                                    r.source_topic_filter,
+                                    r.dest_topic
+                                );
+                                return None;
+                            }
                             new_topic.push_str(name)
                         } else {
                             log::warn!(

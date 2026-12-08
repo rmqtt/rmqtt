@@ -382,31 +382,50 @@ impl Topic {
     }
 }
 
+/// Result of substituting the identity placeholders into a topic template.
+enum Substituted<'a> {
+    Text(Cow<'a, str>),
+    /// At least one substituted value cannot be a single literal topic level
+    /// (it contains `/`, `+` or `#`, or `%u` has no value at all).
+    ///
+    /// The rule must then match *nothing*. Widening it would grant another
+    /// identity's topics, and returning an error would be worse: the
+    /// `rmqtt-auth-http` / `rmqtt-auth-jwt` rule builders collect with
+    /// `collect::<Result<Vec<Rule>>>()`, so one error drops the whole rule set,
+    /// `auth_info` becomes `None`, and the session falls back to "no ACL
+    /// result" — which allows the operation.
+    NotRepresentable,
+}
+
 #[inline]
-fn replaces<'a>(topic_cfg: &'a str, connect_info: &ConnectInfo) -> Result<Cow<'a, str>> {
-    let topic = match (topic_cfg.contains(PLACEHOLDER_USERNAME), topic_cfg.contains(PLACEHOLDER_CLIENTID)) {
-        (true, true) => {
-            if let Some(username) = connect_info.username() {
-                Cow::Owned(
-                    topic_cfg
-                        .replace(PLACEHOLDER_USERNAME, username)
-                        .replace(PLACEHOLDER_CLIENTID, connect_info.client_id()),
-                )
-            } else {
-                return Err(anyhow!("username does not exist"));
-            }
+fn replaces<'a>(topic_cfg: &'a str, connect_info: &ConnectInfo) -> Substituted<'a> {
+    let has_username = topic_cfg.contains(PLACEHOLDER_USERNAME);
+    let has_clientid = topic_cfg.contains(PLACEHOLDER_CLIENTID);
+    if !has_username && !has_clientid {
+        return Substituted::Text(Cow::Borrowed(topic_cfg));
+    }
+
+    if has_clientid && !crate::topic::is_literal_topic_level(connect_info.client_id()) {
+        return Substituted::NotRepresentable;
+    }
+
+    let username: &str = if has_username {
+        match connect_info.username() {
+            Some(name) if crate::topic::is_literal_topic_level(name) => name.as_ref(),
+            _ => return Substituted::NotRepresentable,
         }
-        (true, false) => {
-            if let Some(username) = connect_info.username() {
-                Cow::Owned(topic_cfg.replace(PLACEHOLDER_USERNAME, username))
-            } else {
-                return Err(anyhow!("username does not exist"));
-            }
-        }
-        (false, true) => Cow::Owned(topic_cfg.replace(PLACEHOLDER_CLIENTID, connect_info.client_id())),
-        (false, false) => Cow::Borrowed(topic_cfg),
+    } else {
+        ""
     };
-    Ok(topic)
+
+    let mut text = topic_cfg.to_owned();
+    if has_clientid {
+        text = text.replace(PLACEHOLDER_CLIENTID, connect_info.client_id());
+    }
+    if has_username {
+        text = text.replace(PLACEHOLDER_USERNAME, username);
+    }
+    Substituted::Text(Cow::Owned(text))
 }
 
 impl TryFrom<(&str, &ConnectInfo)> for Topic {
@@ -416,9 +435,31 @@ impl TryFrom<(&str, &ConnectInfo)> for Topic {
         let mut eq_topic_filter = None;
         let mut topic_filter = None;
         if let Some(stripped) = topic_cfg.strip_prefix("eq ") {
-            eq_topic_filter = Some(replaces(stripped, connect_info)?.into());
+            match replaces(stripped, connect_info) {
+                Substituted::Text(text) => eq_topic_filter = Some(text.into()),
+                Substituted::NotRepresentable => {
+                    log::warn!(
+                        "{} ACL rule skipped, the placeholder value is not a single literal \
+                         topic level: {:?}",
+                        connect_info.id(),
+                        topic_cfg
+                    );
+                    return Ok(Topic { eq_topic_filter: None, topic_filter: None });
+                }
+            }
         } else if !topic_cfg.is_empty() {
-            topic_filter = Some(crate::topic::Topic::from_str(replaces(topic_cfg, connect_info)?.as_ref())?);
+            match replaces(topic_cfg, connect_info) {
+                Substituted::Text(text) => topic_filter = Some(crate::topic::Topic::from_str(text.as_ref())?),
+                Substituted::NotRepresentable => {
+                    log::warn!(
+                        "{} ACL rule skipped, the placeholder value is not a single literal \
+                         topic level: {:?}",
+                        connect_info.id(),
+                        topic_cfg
+                    );
+                    return Ok(Topic { eq_topic_filter: None, topic_filter: None });
+                }
+            }
         } else {
             return Err(anyhow!(format!("ACL Rule config error, topic config is {:?}", topic_cfg)));
         }
@@ -513,8 +554,10 @@ mod tests {
         assert!(!topic.is_match("homie/dev/plain").await);
     }
 
-    /// The placeholder terms are interpolated before the filter is parsed, and a
-    /// username term with no username to interpolate is a configuration error.
+    /// The placeholder terms are interpolated before the filter is parsed. A
+    /// value that cannot be one literal topic level resolves the rule to
+    /// "match nothing" instead of widening it — and deliberately not to an
+    /// error, which would drop the whole rule set in `rmqtt-auth-http`.
     #[tokio::test]
     async fn placeholders_are_interpolated_before_parsing() {
         let named = connect_info("acl-device-1", Some("barry"));
@@ -526,9 +569,43 @@ mod tests {
         let topic = Topic::try_from(("${username}/#", &named)).unwrap();
         assert!(topic.is_match("barry/a").await);
 
-        // Nothing to interpolate the term with, so the rule cannot be resolved.
+        // Nothing to interpolate the term with: the filter must not resolve to
+        // the Blank level `//#`, which every username-less client shares.
         let anonymous = connect_info("acl-device-2", None);
-        assert!(Topic::try_from(("${username}/#", &anonymous)).is_err());
+        let topic = Topic::try_from(("${username}/#", &anonymous)).unwrap();
+        assert!(!topic.is_match("barry/a").await);
+        assert!(!topic.is_match("/a").await);
+    }
+
+    /// A substituted value is usable only as one literal topic level. Anything
+    /// else (a wildcard, a separator, or an empty `%u`) resolves the rule to
+    /// "match nothing": accepting it would grant another identity's topics.
+    #[tokio::test]
+    async fn placeholder_values_must_be_literal_topic_levels() {
+        // `+` would become a single-level wildcard under `dev/<value>/#`.
+        let plus = connect_info("+", None);
+        let topic = Topic::try_from(("dev/${clientid}/#", &plus)).unwrap();
+        assert!(!topic.is_match("dev/alice/x").await);
+
+        // `/` would move the rule into another client's subtree.
+        let slash = connect_info("alice/secret", None);
+        let topic = Topic::try_from(("dev/${clientid}/#", &slash)).unwrap();
+        assert!(!topic.is_match("dev/alice/secret/x").await);
+
+        // The username side behaves the same way.
+        let slash_user = connect_info("device", Some("alice/secret"));
+        let topic = Topic::try_from(("home/${username}/#", &slash_user)).unwrap();
+        assert!(!topic.is_match("home/alice/secret/x").await);
+
+        let plus_user = connect_info("device", Some("+"));
+        let topic = Topic::try_from(("home/${username}/#", &plus_user)).unwrap();
+        assert!(!topic.is_match("home/alice/x").await);
+
+        // Control: an ordinary identity still resolves and matches.
+        let normal = connect_info("alice", Some("barry"));
+        let topic = Topic::try_from(("dev/${clientid}/${username}/#", &normal)).unwrap();
+        assert!(topic.is_match("dev/alice/barry/x").await);
+        assert!(!topic.is_match("dev/alice/other/x").await);
     }
 
     /// An empty topic config is a configuration error, and so are the permission and

@@ -1,0 +1,21 @@
+##--------------------------------------------------------------------
+## rmqtt-topic-rewrite — external security report 2026-12-04, finding 1,
+## the topic-rewrite path.
+##--------------------------------------------------------------------
+## A `+` client id makes `x/${clientid}/y` a single-level wildcard, and a
+## username containing `/` moves `u/${username}/y` into another client's
+## subtree. Both directions (subscribe rewrite, publish rewrite) are covered;
+## they need distinct `source_topic_filter` values because the plugin rejects a
+## duplicate filter regardless of `action`.
+##
+## `wraw/#` and `hraw/#` put the placeholder **last**, so a `#` value becomes a
+## trailing multi-level wildcard (`w/#`), the shape that reaches everything
+## below `w/`; with `x/${clientid}/y` a `#` would land mid-filter instead and be
+## rejected by the parser.
+rules = [
+    { action = "subscribe", source_topic_filter = "sraw/#", dest_topic = "x/${clientid}/y", regex = "^sraw/(.+)$" },
+    { action = "publish", source_topic_filter = "praw/#", dest_topic = "x/${clientid}/y", regex = "^praw/(.+)$" },
+    { action = "subscribe", source_topic_filter = "uraw/#", dest_topic = "u/${username}/y", regex = "^uraw/(.+)$" },
+    { action = "subscribe", source_topic_filter = "wraw/#", dest_topic = "w/${clientid}", regex = "^wraw/(.+)$" },
+    { action = "subscribe", source_topic_filter = "hraw/#", dest_topic = "h/${username}", regex = "^hraw/(.+)$" },
+]

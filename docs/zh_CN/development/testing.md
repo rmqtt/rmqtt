@@ -104,13 +104,13 @@ cargo build -p rmqtt-test --release
 | 套件 | 用例数 | 测试内容 |
 |-------|--------|----------|
 | `functional_v3` | 51 | MQTT 3.1 规范符合性：连接（错误协议名/级别/保留位/空 ClientId/超长 ID）、QoS 0/1/2 发布/订阅、QoS 2 去重与 PUBREL 重发、保留消息、遗嘱、Keep Alive、会话持久化、通配符（含 `$SYS`）、边界载荷、协议错误 |
-| `functional_v311` | 132 | MQTT 3.1.1 规范符合性：连接（含二次 CONNECT 拒绝 [MQTT-3.1.0-2]）、QoS 0/1/2、保留消息边界、Will QoS2、Keep Alive 1.5 倍超时、Session Present/恢复、通配符匹配、共享订阅（含 sticky / hash_clientid / hash_topic 三种分派策略）、非首层 `$` 级、协议错误、连接抖动防护（0x05 回退）、`$SYS` 统计与客户端事件、离线队列溢出策略（按 QoS 丢最旧/丢最新）、自动订阅、主题重写、P2P 消息、桥接来源识别 |
-| `functional_v5` | 128 | MQTT 5.0 规范符合性：CONNACK 能力通告、会话过期（含 DISCONNECT SEI=0 [MQTT-3.14.2-2]）、主题别名（含未知别名/超出广播上限的别名→0x94）、流控、最大报文大小、订阅标识符、Retain Handling、Will 延迟、增强认证拒绝（0x8C）、协议错误、连接抖动防护（0x8A 封禁与 HTTP 解封、被拒连接仍进观察者计数）、消息存储重放与过期、监听器配额、`$limit`/`$exclusive` 订阅形式，ACL 撤销与在线共享组成员，以及持久化共享订阅跨重启的撤销（并含第三阶段的后果用例：被撤销者摊分单副本流、离线期间囤积共享消息） |
+| `functional_v311` | 162 | MQTT 3.1.1 规范符合性：连接（含二次 CONNECT 拒绝 [MQTT-3.1.0-2]）、QoS 0/1/2、保留消息边界、Will QoS2、Keep Alive 1.5 倍超时、Session Present/恢复、通配符匹配、共享订阅（含 sticky / hash_clientid / hash_topic 三种分派策略）、非首层 `$` 级、协议错误、连接抖动防护（0x05 回退）、`$SYS` 统计与客户端事件、离线队列溢出策略（按 QoS 丢最旧/丢最新）、自动订阅、主题重写、P2P 消息、桥接来源识别，以及外部安全报告（2026-12-04）的三十个复现（二十四个 `%c`/`%u` 占位符，含内置 `${clientid}`、自动订阅、主题重写、多占位符与 `$` 前缀 client id 路径；八个跨用户名会话接管，含一次重启后由 sled 重建会话的接管），均已修复并通过 |
+| `functional_v5` | 133 | MQTT 5.0 规范符合性：CONNACK 能力通告、会话过期（含 DISCONNECT SEI=0 [MQTT-3.14.2-2]）、主题别名（含未知别名/超出广播上限的别名→0x94）、流控、最大报文大小、订阅标识符、Retain Handling、Will 延迟、增强认证拒绝（0x8C）、协议错误、连接抖动防护（0x8A 封禁与 HTTP 解封、被拒连接仍进观察者计数）、消息存储重放与过期、监听器配额、`$limit`/`$exclusive` 订阅形式，ACL 撤销与在线共享组成员，以及持久化共享订阅跨重启的撤销（并含第三阶段的后果用例：被撤销者摊分单副本流、离线期间囤积共享消息） |
 | `stress` | 6 | 连接负载（100 客户端）、发布负载（1000 条）、扇出（1→N）、混合 QoS 0/1/2、批量订阅、保留消息洪泛 |
 | `chaos` | 19 | Broker 重启（单节点、集群 broadcast/raft、整集群重启）、重启后会话路由恢复、连接抖动、重连风暴、QoS 1 可靠性、慢消费者、会话存储启动加载与离线洪泛上限 |
 
-> functional_v5 的 128 个用例中，107 个在默认配置组 `functional_v5` 中运行；其余 21 个
-> 需要不同的 broker 配置，构建时按配置拆分为 11 个子套件：
+> functional_v5 的 133 个用例中，107 个在默认配置组 `functional_v5` 中运行；其余 26 个
+> 需要不同的 broker 配置，构建时按配置拆分为 16 个子套件：
 > `functional_v5@retain-disabled`（1，不加载 retainer 插件 → Retain Available = 0）、
 > `functional_v5@pubrel-collision`（1，加载 message-storage 复现 PUBREL 冲突）、
 > `functional_v5@issue532-ramp`（1）与 `functional_v5@issue532-ramp-tls`（1）（issue #532
@@ -126,7 +126,14 @@ cargo build -p rmqtt-test --release
 > 再用同一 sled 目录与同一监听地址重启到撤销后的规则集，持久化订阅仍然投递——
 > expected-fail；其后的第三阶段用例量化的正是这个陈旧成员的代价：它与有权成员摊分单副本
 > 流、离线期间仍把共享消息囤进离线队列，另有一个 `clean_start = 1` 的正向对照会丢弃陈旧
-> 会话）。配置切换仅发生在 suite 边界。
+> 会话）。`functional_v5@issue-acl-placeholder`（1）、
+> `functional_v5@issue-acl-placeholder-user`（1）与
+> `functional_v5@issue-session-takeover`（3）是 2026-12-04 外部安全报告的复现用例：
+> `%c`/`%u` 的值若恰好是通配级、含 `/` 或缺值，会把"每设备一条"的规则放大到别人的子树
+> —— **十五个占位符用例已修复并通过**（含 `rmqtt-auth-http` 的内置 `${clientid}` 路径与自动订阅路径）；
+> 不同用户名接管持久会话会恢复前一个用户的订阅并投递
+> 其离线消息 —— **同样已修复**：现在在 `kick` 之前以 `0x05`/`0x87` 拒绝，旧会话不被触碰；
+> 同用户的正向对照（`*_same_user_control_*`）保持通过。配置切换仅发生在 suite 边界。
 
 ---
 

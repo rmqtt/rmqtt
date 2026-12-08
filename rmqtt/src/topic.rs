@@ -521,6 +521,21 @@ impl FromStr for Level {
     }
 }
 
+/// Whether `s` can be substituted into a topic filter as exactly one literal
+/// level.
+///
+/// Used by every site that splices an identity into a filter — `%c` / `%u` in
+/// `rmqtt-acl`, `${clientid}` / `${username}` in the built-in ACL rules, and
+/// the auto-subscription `${clientid}` / `${username}` forms. `+` and `#` are
+/// wildcards only as a whole level, `/` changes the level count, and an empty
+/// value collapses into the Blank level shared by every value-less identity:
+/// the caller must refuse the substitution (fail closed) instead of parsing
+/// the result as a filter, otherwise one identity is granted another's topics.
+#[inline]
+pub fn is_literal_topic_level(s: &str) -> bool {
+    !s.is_empty() && !s.contains(['/', '+', '#'])
+}
+
 impl FromStr for Topic {
     type Err = TopicError;
 
@@ -1035,5 +1050,17 @@ mod tests {
         // The same text with and without the `$` is two different levels.
         assert!(Topic::from_str("homie/dev$").unwrap().matches_str("homie/dev$"));
         assert!(!Topic::from_str("homie/dev$").unwrap().matches_str("homie/dev"));
+    }
+
+    /// The predicate every placeholder substitution relies on: a value is
+    /// usable only when it parses as one ordinary level and cannot widen.
+    #[test]
+    fn test_literal_topic_level() {
+        for ok in ["alice", "alice-dev", "a b", "$SYS", "alice@example.com", "0"] {
+            assert!(is_literal_topic_level(ok), "{ok:?} must be accepted as one level");
+        }
+        for bad in ["", "+", "#", "/", "a/b", "a+b", "a#b", "/a", "a/"] {
+            assert!(!is_literal_topic_level(bad), "{bad:?} must be refused");
+        }
     }
 }

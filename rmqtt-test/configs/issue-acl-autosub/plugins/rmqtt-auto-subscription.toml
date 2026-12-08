@@ -1,0 +1,10 @@
+##--------------------------------------------------------------------
+## rmqtt-auto-subscription — external security report 2026-12-04,
+## finding 1, auto-subscription path (fixture `issue-acl-autosub`)
+##--------------------------------------------------------------------
+## One rule, one placeholder. A client id of `+` would otherwise make the
+## automatic subscription `as/+/#`, i.e. every other client's `as/<id>/...`
+## subtree. The fix must skip the entry entirely for such a client id.
+subscribes = [
+    { topic_filter = "as/${clientid}/#", qos = 1 },
+]

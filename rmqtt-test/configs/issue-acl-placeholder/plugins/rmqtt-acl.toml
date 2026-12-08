@@ -1,0 +1,28 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — external security report 2026-12-04, finding 1
+## (rmqtt-test/src/tests/functional/security_acl_placeholder.rs)
+##--------------------------------------------------------------------
+## The reporter's rule set, verbatim, plus two extra rules that exercise the
+## same substitution from the other two shapes:
+##
+##   `term/%c`        - the placeholder is the LAST level, so a client id of
+##                      `#` (not `+`) is the one that becomes a wildcard.
+##   `{ eq = "eqdev/%c" }` - the exact-match form. `eq` is compared as a
+##                      string, so a client id of `+` makes the client's own
+##                      eq entry `eqdev/+`, and the client may then subscribe
+##                      the wildcard filter `eqdev/+`, which the eq check
+##                      accepts verbatim.
+##
+## Both are additive (`term/` and `eqdev/` are prefixes no other rule covers),
+## so they do not change what the reporter's `dev/%c/#` cases observe.
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", { user = "alice", password = "alice-pw-1" }, "connect"],
+    ["allow", { user = "bob", password = "bob-pw-1" }, "connect"],
+    ["allow", "all", "pubsub", ["dev/%c/#"]],
+    ["allow", "all", "pubsub", ["term/%c"]],
+    ["allow", "all", "pubsub", [{ eq = "eqdev/%c" }]],
+    ["deny", "all"]
+]
