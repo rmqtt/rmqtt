@@ -149,7 +149,7 @@ impl PluginConfig {
                 rules.push(r);
             }
         }
-        Ok((rules, json_rules))
+        Ok((rules, redact(json_rules)))
     }
 }
 
@@ -228,7 +228,7 @@ impl std::convert::TryFrom<&serde_json::Value> for Rule {
     type Error = Error;
     #[inline]
     fn try_from(rule_cfg: &serde_json::Value) -> std::result::Result<Self, Self::Error> {
-        let err_msg = format!("ACL Rule config error, rule config is {rule_cfg:?}");
+        let err_msg = format!("ACL Rule config error, rule config is {:?}", redact(rule_cfg.clone()));
         if let Some(cfg_items) = rule_cfg.as_array() {
             let access_cfg = cfg_items.first().ok_or_else(|| anyhow!(err_msg.clone()))?;
             let user_cfg = cfg_items.get(1).ok_or_else(|| anyhow!(err_msg))?;
@@ -256,13 +256,41 @@ pub enum Access {
     Deny,
 }
 
+const REDACTED_PASSWORD: &str = "******";
+
+/// A rule password whose `Debug` output never reveals the secret.
+#[derive(Clone)]
+pub struct RedactedPassword(Password);
+
+impl std::fmt::Debug for RedactedPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{REDACTED_PASSWORD:?}")
+    }
+}
+
+/// Returns `v` with the value of every `"password"` key replaced, for logs and `get_config`.
+fn redact(v: Value) -> Value {
+    match v {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    let v = if k == "password" { Value::String(REDACTED_PASSWORD.into()) } else { redact(v) };
+                    (k, v)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => items.into_iter().map(redact).collect(),
+        _ => v,
+    }
+}
+
 /// A client matching criterion used in ACL rules.
 ///
 /// Can match by username (optionally with password and superuser flag),
 /// client ID, IP address, MQTT protocol version, or match all clients.
 #[derive(Debug, Clone)]
 pub enum User {
-    Username(UserName, Option<Password>, Superuser),
+    Username(UserName, Option<RedactedPassword>, Superuser),
     Clientid(ClientId),
     Ipaddr(IpNet),
     Protocol(u8), //MQTT Protocol Ver, 3=MQTT 3.1, 4=MQTT 3.11, 5=MQTT 5.0
@@ -286,7 +314,7 @@ impl User {
             User::Username(name1, password1, superuser) => {
                 match (id.username.as_ref(), password, password1, allow) {
                     (Some(name2), Some(password2), Some(password1), true) => {
-                        (name1 == name2 && password1 == password2, *superuser)
+                        (name1 == name2 && password1.0 == *password2, *superuser)
                     }
                     (Some(name2), Some(_), &Some(_), false) => (name1 == name2, false),
                     (Some(name2), _, None, true) => (name1 == name2, *superuser),
@@ -388,7 +416,7 @@ impl std::convert::TryFrom<&serde_json::Value> for Access {
 }
 
 fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
-    let err_msg = format!("ACL Rule config error, user config is {user_cfg:?}");
+    let err_msg = format!("ACL Rule config error, user config is {:?}", redact(user_cfg.clone()));
     let users = match user_cfg {
         Value::String(all) => {
             if all.to_lowercase() == "all" {
@@ -410,7 +438,7 @@ fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
                 match access {
                     Access::Allow => {
                         let password = match password {
-                            Some(Value::String(p)) => Some(Password::from(p.to_owned())),
+                            Some(Value::String(p)) => Some(RedactedPassword(Password::from(p.to_owned()))),
                             None => None,
                             _ => return Err(anyhow!(err_msg)),
                         };
@@ -517,9 +545,10 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn ip_hits(ipaddr: &str, remote: &str) -> bool {
-        let users = users_try_from(&serde_json::json!({ "ipaddr": ipaddr }), Access::Allow).unwrap();
+        let users = users_try_from(&json!({ "ipaddr": ipaddr }), Access::Allow).unwrap();
         let id = Id::new(1, 1, None, Some(remote.parse().unwrap()), ClientId::from("c"), None);
         users[0].hit(&id, None, None, true).0
     }
@@ -536,7 +565,41 @@ mod tests {
         assert!(ip_hits("10.0.0.0/8", "[::ffff:10.1.2.3]:1883"));
         assert!(!ip_hits("10.0.0.0/8", "[fd00::1]:1883"));
         for bad in ["1.2.3.4/33", "x/24", "1.2.3.4/", "localhost"] {
-            assert!(users_try_from(&serde_json::json!({ "ipaddr": bad }), Access::Allow).is_err(), "{bad}");
+            assert!(users_try_from(&json!({ "ipaddr": bad }), Access::Allow).is_err(), "{bad}");
+        }
+    }
+
+    const SECRET: &str = "s3cret";
+
+    fn cfg() -> PluginConfig {
+        serde_json::from_value(json!({
+            "rules": [["allow", {"user": "u", "password": SECRET}, "connect"]]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn config_debug_and_json_hide_password() {
+        let cfg = cfg();
+        assert!(!format!("{cfg:?}").contains(SECRET));
+        assert!(!format!("{:?}", cfg.rules()).contains(SECRET));
+        assert!(!cfg.to_json().unwrap().to_string().contains(SECRET));
+    }
+
+    #[test]
+    fn password_still_matches() {
+        let cfg = cfg();
+        let id = Id::new(1, 0, None, None, ClientId::from("c"), Some(UserName::from("u")));
+        let rule = &cfg.rules()[0];
+        assert!(rule.hit(&id, Some(&Password::from(SECRET)), None, true).0);
+        assert!(!rule.hit(&id, Some(&Password::from("wrong")), None, true).0);
+    }
+
+    #[test]
+    fn parse_errors_hide_password() {
+        for rule in [json!({"password": SECRET}), json!(["allow", {"user": "u", "password": [SECRET]}])] {
+            let err = PluginConfig::parse_rules(json!([rule])).unwrap_err().to_string();
+            assert!(!err.contains(SECRET), "{err}");
         }
     }
 }
