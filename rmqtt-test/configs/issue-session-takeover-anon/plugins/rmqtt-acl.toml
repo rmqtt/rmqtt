@@ -1,0 +1,10 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — finding 2 boundary: every CONNECT is allowed and `home/#` is
+## open, so only the username comparison can refuse a takeover.
+##--------------------------------------------------------------------
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", "all", "connect"],
+    ["allow", "all", "pubsub", ["home/#"]],
+]

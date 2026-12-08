@@ -1,0 +1,36 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — external security report 2026-12-04, finding 1, `%u` face
+## (rmqtt-test/src/tests/functional/security_acl_placeholder.rs)
+##--------------------------------------------------------------------
+## Finding 1 is not specific to `%c`: the username goes through the same
+## verbatim substitution, and the username is equally client-chosen. The
+## reporter's own rule set pins the username through its two Connect rules
+## (`user = "alice"` / `user = "bob"`), so it cannot express the `%u` attack.
+## This fixture removes that constraint with an `ipaddr` Connect rule and
+## keeps a single `user/%u/#` pub/sub rule: any client on loopback may
+## connect with any username, and `%u` must still isolate one user per
+## subtree.
+##
+## Escaping is fail-closed on purpose: a username that cannot be represented
+## as a single literal level (contains `/`, or is the level `+` / `#`) must
+## not be granted by this rule.
+
+## `user/%u/#` is the report-shaped rule (placeholder in the middle); `uterm/%u`
+## puts it in the LAST level, which is the shape a username of `#` (rather than
+## `+`) turns into a wildcard. `uterm/` is a prefix no other rule covers, so the
+## `user/` cases are unaffected.
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", { ipaddr = "127.0.0.1" }, "connect"],
+    ["allow", "all", "pubsub", ["user/%u/#"]],
+    ["allow", "all", "pubsub", ["uterm/%u"]],
+    ## Two placeholders in one filter, and the same placeholder twice: an
+    ## unusable `%c` / `%u` must skip the *whole* filter, not just its segment.
+    ## This fixture authenticates by IP, so usernames such as `alice/secret`
+    ## (which need to reach the substitution) can actually CONNECT.
+    ["allow", "all", "pubsub", ["multi/%c/%u/#"]],
+    ["allow", "all", "pubsub", ["dup/%c/%c/#"]],
+    ["deny", "all"]
+]

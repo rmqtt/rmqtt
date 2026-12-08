@@ -1,0 +1,11 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — finding 2 boundary: `alice` may CONNECT with any password
+## (credential rotation), and owns `home/alice/#`.
+##--------------------------------------------------------------------
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", { user = "alice" }, "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["home/alice/#"]],
+    ["deny", "all"]
+]

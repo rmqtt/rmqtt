@@ -109,16 +109,36 @@ impl AutoSubscription for XAutoSubscription {
         let mut subs = Vec::new();
         for item in self.cfg.read().await.subscribes.iter() {
             let mut sub = item.sub.clone();
+            // A substituted value must be one literal topic level. `+` / `#`
+            // would become a wildcard, `/` would move the filter into another
+            // client's subtree (these auto-subscriptions still pass the ACL
+            // check, so a widened filter is also a widened grant), and an
+            // empty value would collapse every such client into one Blank
+            // level. Skip the whole entry instead.
             if item.has_clientid_placeholder {
+                if !rmqtt::topic::is_literal_topic_level(&id.client_id) {
+                    log::warn!(
+                        "{id} auto subscribe skipped, client id is not a single literal topic \
+                         level, topic_filter: {:?}",
+                        sub.topic_filter
+                    );
+                    continue;
+                }
                 sub.topic_filter = TopicFilter::from(sub.topic_filter.replace("${clientid}", &id.client_id));
             }
             if item.has_username_placeholder {
-                if let Some(username) = &id.username {
-                    sub.topic_filter = TopicFilter::from(sub.topic_filter.replace("${username}", username));
-                } else {
-                    log::warn!("{id} auto subscribe failed, username is not exist");
-                    continue;
-                }
+                let username = match id.username.as_deref() {
+                    Some(username) if rmqtt::topic::is_literal_topic_level(username) => username,
+                    _ => {
+                        log::warn!(
+                            "{id} auto subscribe skipped, username is not a single literal topic \
+                             level, topic_filter: {:?}",
+                            sub.topic_filter
+                        );
+                        continue;
+                    }
+                };
+                sub.topic_filter = TopicFilter::from(sub.topic_filter.replace("${username}", username));
             }
             subs.push(sub);
         }

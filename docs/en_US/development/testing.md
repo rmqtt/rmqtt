@@ -137,14 +137,14 @@ cargo build -p rmqtt-test --release
 | Suite | Cases | What It Tests |
 |-------|-------|---------------|
 | `functional_v3` | 51 | MQTT 3.1 spec conformance: connect (wrong name/level/reserved flag/empty client id/long id), QoS 0/1/2 pub/sub, QoS 2 dedup & PUBREL resend, retained messages, last will, keep alive, session persistence, wildcards (incl. `$SYS`), boundary payloads, protocol errors |
-| `functional_v311` | 132 | MQTT 3.1.1 spec conformance: connect (incl. second-CONNECT rejection [MQTT-3.1.0-2]), QoS 0/1/2, retained edge cases, will QoS2, keep-alive 1.5× timeout, session present/resume, wildcard matching, shared subscriptions (incl. the sticky / hash_clientid / hash_topic dispatch strategies), non-leading `$` topic levels, protocol errors, flapping protection (the 0x05 fallback), `$SYS` statistics and client events, offline-queue overflow policy (drop-oldest / drop-newest per QoS), auto-subscription, topic rewrite, P2P messaging, bridge-origin detection |
-| `functional_v5` | 128 | MQTT 5.0 spec conformance: CONNACK capability advertisement, session expiry (incl. DISCONNECT SEI=0 [MQTT-3.14.2-2]), topic alias (incl. unknown alias / alias above the advertised maximum → 0x94), flow control, max packet size, subscription identifiers, retain handling, will delay, enhanced-auth rejection (0x8C), protocol errors, flapping protection (0x8A bans, HTTP unban, and refused CONNECTs still reaching the observers), message-storage replay and expiry, listener quotas, the `$limit`/`$exclusive` subscription forms, ACL revocation vs live shared-group membership, and a persisted shared subscription surviving revocation across a restart (plus the phase-3 impact cases: a revoked member splitting the single-copy stream and banking shared messages while offline) |
+| `functional_v311` | 162 | MQTT 3.1.1 spec conformance: connect (incl. second-CONNECT rejection [MQTT-3.1.0-2]), QoS 0/1/2, retained edge cases, will QoS2, keep-alive 1.5× timeout, session present/resume, wildcard matching, shared subscriptions (incl. the sticky / hash_clientid / hash_topic dispatch strategies), non-leading `$` topic levels, protocol errors, flapping protection (the 0x05 fallback), `$SYS` statistics and client events, offline-queue overflow policy (drop-oldest / drop-newest per QoS), auto-subscription, topic rewrite, P2P messaging, bridge-origin detection, and the thirty security-report reproductions (twenty-four `%c`/`%u` placeholder cases incl. the built-in `${clientid}`, automatic-subscription, topic-rewrite, multi-placeholder and `$`-prefixed client-id paths, plus eight cross-username takeover cases including one over a broker restart with sled-rebuilt sessions), fixed and passing |
+| `functional_v5` | 133 | MQTT 5.0 spec conformance: CONNACK capability advertisement, session expiry (incl. DISCONNECT SEI=0 [MQTT-3.14.2-2]), topic alias (incl. unknown alias / alias above the advertised maximum → 0x94), flow control, max packet size, subscription identifiers, retain handling, will delay, enhanced-auth rejection (0x8C), protocol errors, flapping protection (0x8A bans, HTTP unban, and refused CONNECTs still reaching the observers), message-storage replay and expiry, listener quotas, the `$limit`/`$exclusive` subscription forms, ACL revocation vs live shared-group membership, and a persisted shared subscription surviving revocation across a restart (plus the phase-3 impact cases: a revoked member splitting the single-copy stream and banking shared messages while offline) |
 | `stress` | 6 | Connection load (100 clients), publish load (1000 msgs), fan-out (1→N), mixed QoS 0/1/2, mass subscription, retain flood |
 | `chaos` | 19 | Broker restart (single node, cluster broadcast/raft, whole-cluster), restored-session routing, connection churn, reconnect storm, QoS 1 reliability, slow consumer, session-storage startup load and offline-flood boundedness |
 
-> Of the 128 `functional_v5` cases, 107 run in the default-config group
-> `functional_v5`; the other 21 need a different broker config and are split into
-> eleven sub-suites at build time: `functional_v5@retain-disabled` (1, retainer
+> Of the 133 `functional_v5` cases, 107 run in the default-config group
+> `functional_v5`; the other 26 need a different broker config and are split into
+> sixteen sub-suites at build time: `functional_v5@retain-disabled` (1, retainer
 > plugin not loaded → Retain Available = 0), `functional_v5@pubrel-collision`
 > (1, message-storage loaded to reproduce a PUBREL collision),
 > `functional_v5@issue532-ramp` (1) and `functional_v5@issue532-ramp-tls` (1)
@@ -165,7 +165,17 @@ cargo build -p rmqtt-test --release
 > keeps delivering; the phase-3 cases then measure what that stale membership
 > costs the group - the revoked member splits the single-copy stream with an
 > entitled peer, and banks shared messages in its offline queue while absent -
-> expected-fail, with a `clean_start = 1` control that drops the stale session).
+> expected-fail, with a `clean_start = 1` control that drops the stale session),
+> `functional_v5@issue-acl-placeholder` (1),
+> `functional_v5@issue-acl-placeholder-user` (1) and
+> `functional_v5@issue-session-takeover` (3) (the 2026-12-04 security-report
+> reproductions: a `%c`/`%u` value that is a wildcard level, contains `/`, or is
+> absent widens the per-device rule — **the fifteen placeholder cases are
+> fixed and pass** (including the built-in `${clientid}` path through
+> `rmqtt-auth-http` and the automatic-subscription path); a takeover by a different username used to resume the
+> previous user's session — **also fixed**: it is now refused with `0x05` /
+> `0x87` before the kick, so the stored session is not touched, while the
+> `*_same_user_control_*` cases keep passing).
 > Config switches happen only at suite boundaries. The third `flapping_*` case,
 > `flapping_observer_order_v5`, also needs `rmqtt-counter` running and a broker
 > process of its own: `client_connect` is a node-wide counter, so an exact

@@ -1,0 +1,11 @@
+##--------------------------------------------------------------------
+## rmqtt-session-storage — external security report 2026-12-04, finding 2,
+## rebuilt-from-storage sessions (fixture `issue-session-takeover-storage`)
+##--------------------------------------------------------------------
+storage.type = "sled"
+
+## Persist under `target/` so the store survives the broker restart but never
+## touches a system path. Relative to the workspace root where `rmqttd` runs;
+## `{node}` is replaced with `node.id` (here: 1).
+storage.sled.path = "target/test-fixtures/issue-session-takeover-storage/.sled/session/{node}"
+storage.sled.cache_capacity = "256M"

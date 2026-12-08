@@ -1,0 +1,24 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — external security report 2026-12-04, finding 2
+## (rmqtt-test/src/tests/functional/security_session_takeover.rs)
+##--------------------------------------------------------------------
+## The reporter's rule set, verbatim: alice and bob may CONNECT, each is
+## granted pub/sub on their own `home/<user>/#` subtree, everything else is
+## denied.
+##
+## The defect under test is not in these rules: on takeover the broker finds
+## the stored session by client id, hands its subscriptions and queued
+## messages to the new connection, and never compares the username of the two
+## connections. Bob connecting with alice's client id therefore receives her
+## offline messages, and her later messages, without ever being granted
+## `home/alice/#`.
+
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", { user = "alice", password = "alice-pw-1" }, "connect"],
+    ["allow", { user = "bob", password = "bob-pw-1" }, "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["home/alice/#"]],
+    ["allow", { user = "bob" }, "pubsub", ["home/bob/#"]],
+    ["deny", "all"]
+]

@@ -184,6 +184,37 @@ configs/
   issue558-restore-revoked/  # phase 2: same sled store, same listener, bob revoked (1913);
                              # phase 3 reuses the pair to price the stale membership
                              # (split load, offline banking) plus a clean_start control
+  issue-acl-placeholder/     # 2026-12-04 security report: the reporter's `dev/%c/#`
+                             # rule set verbatim, two named accounts, no anonymous
+                             # access (1914 MQTT / 5415 gRPC)
+  issue-acl-placeholder-user/  # the same defect through `%u`: an `ipaddr` Connect
+                             # rule so a client-chosen username reaches `user/%u/#`
+                             # (1917 / 5417)
+  issue-session-takeover/    # 2026-12-04 security report: `home/<user>/#` per account
+                             # plus `deny all`, persistent sessions, for the
+                             # cross-username takeover reproductions (1916 / 5416)
+  issue-acl-core-placeholder/  # the built-in ACL path: only `rmqtt-auth-http` runs,
+                             # a mock backend returns `dev/${clientid}/#` plus
+                             # `deny all` so the rule array in `AuthInfo` decides
+                             # (1918 / 5418, mock auth on 19018)
+  issue-acl-autosub/         # the auto-subscription path: only
+                             # `rmqtt-auto-subscription` runs, the rule is
+                             # `as/${clientid}/#`, so a `+` client id must skip it
+                             # (1919 / 5419)
+  issue-session-takeover-anon/     # finding 2 boundary: CONNECT is open and
+                             # `home/#` is granted, so only the username check can
+                             # refuse an anonymous <-> named takeover (1920 / 5420)
+  issue-session-takeover-rotate/   # finding 2 boundary: `alice` may CONNECT with
+                             # any password (credential rotation), so the same
+                             # username must still resume (1921 / 5421)
+  issue-session-takeover-storage/  # finding 2 over a broker restart: sled-backed
+                             # persistent sessions, rebuilt by
+                             # `rebuild_offline_sessions` (1922 / 5422)
+  issue-topic-rewrite-placeholder/ # finding 1 through the topic rewrite:
+                             # `sraw/#`/`praw/#` -> `x/${clientid}/y`,
+                             # `uraw/#` -> `u/${username}/y`, and the
+                             # placeholder-last `wraw/#` -> `w/${clientid}`,
+                             # `hraw/#` -> `h/${username}` (1923 / 5423)
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -241,7 +272,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (132 cases) — MQTT 3.1.1
+### `functional_v311` (162 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -269,7 +300,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (128 cases) — MQTT 5.0
+### `functional_v5` (133 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -313,21 +344,66 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 128 cases: the default-config group runs 107 of them and
-> the other 21 need a different broker config, so they are split into eleven
+> `functional_v5` totals 133 cases: the default-config group runs 107 of them and
+> the other 26 need a different broker config, so they are split into sixteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
 > `functional_v5@flapping` (2), `functional_v5@flapping-order` (1),
 > `functional_v5@plugin-msg-store` (2), `functional_v5@plugin-limits` (4),
 > `functional_v5@issue558-acl-granted` (3),
-> `functional_v5@issue558-acl-revoked` (1) and
-> `functional_v5@issue558-restore-granted` (4).
+> `functional_v5@issue558-acl-revoked` (1),
+> `functional_v5@issue558-restore-granted` (4),
+> `functional_v5@issue-acl-placeholder` (1),
+> `functional_v5@issue-acl-placeholder-user` (1) and
+> `functional_v5@issue-session-takeover` (3) (the security-report
+> reproductions described below).
 > A full `--suites functional_v5` run reports
-> `Total: 128 | Passed: 119 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
-> — no bare failures left:
-> `topic_alias_v5_over_max`, the last one, flipped to PASS once the Topic Alias
-> Maximum the Server advertises started being enforced (see below).
+> `Total: 133 | Passed: 124 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> — no bare failures: the fifteen placeholder reproductions and the three
+> takeover reproductions pass (see below), and `topic_alias_v5_over_max` flipped
+> to PASS once the Topic Alias Maximum the Server advertises started being
+> enforced.
+
+> **Security reproductions (external report, 2026-12-04).** Thirty-six cases —
+> thirty in `functional_v311`, five in `functional_v5`, and one in `chaos`
+> (the cross-node case, which owns its two broadcast nodes) — pin the two findings:
+> `security_acl_placeholder_*` (24) shows that a `%c` / `%u` value that is a
+> wildcard level (`+`, a `#` in the last level, a `/`-separated segment that is
+> `+`), that contains `/`, that contains `+`/`#` inside a level (`a+b`), or that
+> is absent or empty, widens or collapses the per-device rule onto another
+> client's subtree — on **both** the read and the write side, in the filter
+> form, the `eq` form, in filters with several placeholders, with a
+> `$`-prefixed identity, through the built-in ACL (`${clientid}` in an
+> `rmqtt-auth-http` rule set), through an automatic subscription
+> (`${clientid}` in `rmqtt-auto-subscription`), and through a topic rewrite
+> (`${clientid}` / `${username}` in `rmqtt-topic-rewrite`'s `dest_topic`, where
+> the spliced value would become the rewritten filter/topic itself). **All
+> twenty-four are fixed and pass**: the substitution is refused unless the value is one literal topic
+> level, so the rule matches nothing (or the entry is skipped) and the trailing
+> `deny` decides — an error would drop the whole rule array and leave no
+> `AuthInfo`. `security_session_takeover_*` (12: four reproductions — offline on
+> both protocol versions, **online**, and "resume after a refusal" — plus the
+> `clean_session = 1` boundary lock on both versions, two
+> `*_same_user_control_*` controls, an anonymous↔named pair, a
+> password-rotation lock, a session rebuilt from `rmqtt-session-storage`
+> across a broker restart, and a **cross-node** case in `chaos` where the
+> session lives on another node and only the kick's `OfflineInfo` carries the
+> username) shows that a takeover
+> by a different username used to be answered with `session_present = 1` and
+> deliver the previous user's queued and later messages — **fixed**: such a
+> takeover is now refused with `0x05` (v3.1.1) / `0x87` (v5) *before* the kick,
+> so an online session is not even disconnected and a stored one survives the
+> refusal; `clean_start = 1` still takes over but hands nothing over, and the
+> same-user controls keep resuming normally (a rotated password included).
+> Fixtures:
+> `configs/issue-acl-placeholder/` (MQTT 1914),
+> `configs/issue-acl-placeholder-user/` (1917),
+> `configs/issue-acl-core-placeholder/` (1918 + mock auth on 19018),
+> `configs/issue-session-takeover/` (1916),
+> `configs/issue-acl-autosub/` (1919),
+> `configs/issue-session-takeover-anon/` (1920) and
+> `configs/issue-session-takeover-rotate/` (1921).
 
 > **Four issue #513-related cases are deliberately NOT marked expected-fail
 > (🐞).** Each asserts spec-required behaviour: a retained message's `Message

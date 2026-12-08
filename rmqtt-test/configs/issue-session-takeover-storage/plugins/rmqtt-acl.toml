@@ -1,0 +1,13 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — same rule set as `issue-session-takeover`: two accounts that may
+## CONNECT, then `home/<user>/#` per account, then `deny all`.
+##--------------------------------------------------------------------
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", { user = "alice", password = "alice-pw-1" }, "connect"],
+    ["allow", { user = "bob", password = "bob-pw-1" }, "connect"],
+    ["allow", { user = "alice" }, "pubsub", ["home/alice/#"]],
+    ["allow", { user = "bob" }, "pubsub", ["home/bob/#"]],
+    ["deny", "all"]
+]

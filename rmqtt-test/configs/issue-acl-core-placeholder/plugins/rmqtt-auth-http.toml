@@ -1,0 +1,23 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-http — external security report 2026-12-04, finding 1,
+## built-in ACL path (fixture `issue-acl-core-placeholder`)
+##--------------------------------------------------------------------
+## The mock backend on 127.0.0.1:19018 answers every POST with
+## `{"result":"allow","acl":[...]}`, where the `acl` array is the reporter's
+## per-device rule expressed with the *built-in* placeholder syntax
+## (`${clientid}`), followed by an explicit `deny all`:
+##
+##   {"permission":"allow","action":"all","topic":"dev/${clientid}/#"}
+##   {"permission":"deny","action":"all","topic":"#"}
+##
+## `http_acl_req` is intentionally omitted: the subscribe/publish decision must
+## come from the `acl` array stored in `AuthInfo` at CONNECT, which is the
+## `rmqtt/src/acl.rs` path under test.
+
+http_timeout = "5s"
+deny_if_error = true
+
+http_auth_req.url = "http://127.0.0.1:19018/mqtt/auth"
+http_auth_req.method = "post"
+http_auth_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_auth_req.params = { clientid = "%c", username = "%u", password = "%P", protocol = "%r" }
