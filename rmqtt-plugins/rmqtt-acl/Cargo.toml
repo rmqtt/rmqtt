@@ -19,3 +19,4 @@ async-trait.workspace = true
 ahash.workspace = true
 dashmap.workspace = true
 toml.workspace = true
+ipnet.workspace = true

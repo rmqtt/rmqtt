@@ -140,6 +140,7 @@ The rules in the `rmqtt-acl.toml` file are matched from top to bottom in writing
       and will skip authentication when publish/subscribe to messages.
     * `{ clientid = "dashboard" }`: The rule only takes effect for users whose ClientId is dashboard
     * `{ ipaddr = "127.0.0.1" }`: The rule only takes effect for users whose Source Address is "127.0.0.1"
+    * `{ ipaddr = "192.168.1.0/24" }`: A CIDR range is also accepted; the rule takes effect for any Source Address in that subnet (IPv4 or IPv6)
     * `{ protocol = 4 }`: The rule only takes effect for users of MQTT protocol version 4 (3.1.1). MQTT protocol version: 3 = 3.1, 4 = 3.1.1, or 5 = 5.0
     * `{ user = "dashboard", protocol = 4 }`: The rule only takes effect for users with username "dashboard" and MQTT protocol version 4 (3.1.1)
     * `all`: The rule takes effect for all users
