@@ -50,7 +50,7 @@ pub struct PluginConfig {
         serialize_with = "PluginConfig::serialize_rules",
         deserialize_with = "PluginConfig::deserialize_rules"
     )]
-    rules: (Vec<Rule>, serde_json::Value),
+    rules: (Vec<Rule>, RedactedJson),
 }
 
 impl PluginConfig {
@@ -62,7 +62,7 @@ impl PluginConfig {
         10
     }
 
-    fn rules_default() -> (Vec<Rule>, serde_json::Value) {
+    fn rules_default() -> (Vec<Rule>, RedactedJson) {
         let rules = r###"rules = [
                 ["allow", { user = "dashboard" }, "subscribe", ["$SYS/#"]],
                 ["allow", { ipaddr = "127.0.0.1" }, "pubsub", ["$SYS/#", "#"]],
@@ -110,10 +110,7 @@ impl PluginConfig {
     }
 
     #[inline]
-    fn serialize_rules<S>(
-        rules: &(Vec<Rule>, serde_json::Value),
-        s: S,
-    ) -> std::result::Result<S::Ok, S::Error>
+    fn serialize_rules<S>(rules: &(Vec<Rule>, RedactedJson), s: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: ser::Serializer,
     {
@@ -126,7 +123,7 @@ impl PluginConfig {
     #[inline]
     pub fn deserialize_rules<'de, D>(
         deserializer: D,
-    ) -> std::result::Result<(Vec<Rule>, serde_json::Value), D::Error>
+    ) -> std::result::Result<(Vec<Rule>, RedactedJson), D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -141,7 +138,7 @@ impl PluginConfig {
     }
 
     #[inline]
-    fn parse_rules(json_rules: serde_json::Value) -> Result<(Vec<Rule>, serde_json::Value)> {
+    fn parse_rules(json_rules: serde_json::Value) -> Result<(Vec<Rule>, RedactedJson)> {
         let mut rules = Vec::new();
         if let Some(rules_cfg) = json_rules.as_array() {
             for rule_cfg in rules_cfg {
@@ -149,7 +146,7 @@ impl PluginConfig {
                 rules.push(r);
             }
         }
-        Ok((rules, redact(json_rules)))
+        Ok((rules, RedactedJson(json_rules)))
     }
 }
 
@@ -228,7 +225,7 @@ impl std::convert::TryFrom<&serde_json::Value> for Rule {
     type Error = Error;
     #[inline]
     fn try_from(rule_cfg: &serde_json::Value) -> std::result::Result<Self, Self::Error> {
-        let err_msg = format!("ACL Rule config error, rule config is {:?}", redact(rule_cfg.clone()));
+        let err_msg = format!("ACL Rule config error, rule config is {:?}", RedactedJson(rule_cfg.clone()));
         if let Some(cfg_items) = rule_cfg.as_array() {
             let access_cfg = cfg_items.first().ok_or_else(|| anyhow!(err_msg.clone()))?;
             let user_cfg = cfg_items.get(1).ok_or_else(|| anyhow!(err_msg))?;
@@ -268,7 +265,23 @@ impl std::fmt::Debug for RedactedPassword {
     }
 }
 
-/// Returns `v` with the value of every `"password"` key replaced, for logs and `get_config`.
+/// Rule JSON kept as configured; its `Debug` and `Serialize` output mask every `"password"`.
+#[derive(Clone, Default)]
+pub struct RedactedJson(Value);
+
+impl std::fmt::Debug for RedactedJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", redact(self.0.clone()))
+    }
+}
+
+impl Serialize for RedactedJson {
+    fn serialize<S: ser::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        redact(self.0.clone()).serialize(s)
+    }
+}
+
+/// Returns `v` with the value of every `"password"` key replaced.
 fn redact(v: Value) -> Value {
     match v {
         Value::Object(map) => Value::Object(
@@ -416,7 +429,7 @@ impl std::convert::TryFrom<&serde_json::Value> for Access {
 }
 
 fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
-    let err_msg = format!("ACL Rule config error, user config is {:?}", redact(user_cfg.clone()));
+    let err_msg = format!("ACL Rule config error, user config is {:?}", RedactedJson(user_cfg.clone()));
     let users = match user_cfg {
         Value::String(all) => {
             if all.to_lowercase() == "all" {
@@ -584,6 +597,11 @@ mod tests {
         assert!(!format!("{cfg:?}").contains(SECRET));
         assert!(!format!("{:?}", cfg.rules()).contains(SECRET));
         assert!(!cfg.to_json().unwrap().to_string().contains(SECRET));
+    }
+
+    #[test]
+    fn stored_json_keeps_real_password() {
+        assert_eq!(cfg().rules.1 .0[0][1]["password"], SECRET);
     }
 
     #[test]
