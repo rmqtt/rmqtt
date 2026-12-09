@@ -4,10 +4,12 @@
 //! and [`Topics`] used to control publish/subscribe access based on client
 //! identity, IP address, protocol version, and topic filters.
 
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::anyhow;
+use ipnet::IpNet;
 use serde::de::{self, Deserializer};
 use serde::ser;
 use serde::{Deserialize, Serialize};
@@ -262,7 +264,7 @@ pub enum Access {
 pub enum User {
     Username(UserName, Option<Password>, Superuser),
     Clientid(ClientId),
-    Ipaddr(String),
+    Ipaddr(IpNet),
     Protocol(u8), //MQTT Protocol Ver, 3=MQTT 3.1, 4=MQTT 3.11, 5=MQTT 5.0
     All,
 }
@@ -294,12 +296,9 @@ impl User {
                 }
             }
             User::Clientid(clientid) => (id.client_id == clientid, false),
-            User::Ipaddr(ipaddr) => {
-                if let Some(remote_addr) = id.remote_addr {
-                    (ipaddr == remote_addr.ip().to_string().as_str(), false) //@TODO Consider using integer representation of IP addresses
-                } else {
-                    (false, false)
-                }
+            User::Ipaddr(net) => {
+                // to_canonical: an IPv4-mapped IPv6 client still matches IPv4 rules
+                (id.remote_addr.is_some_and(|a| net.contains(&a.ip().to_canonical())), false)
             }
             User::Protocol(protocol1) => {
                 if let Some(protocol) = protocol {
@@ -429,7 +428,11 @@ fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
             }
 
             if let Some(ipaddr) = ipaddr {
-                users.push(User::Ipaddr(String::from(ipaddr)));
+                let net = ipaddr
+                    .parse::<IpNet>()
+                    .or_else(|_| ipaddr.parse::<IpAddr>().map(IpNet::from))
+                    .map_err(|_| anyhow!(err_msg))?;
+                users.push(User::Ipaddr(net));
             }
 
             if let Some(mqtt_protocol) = mqtt_protocol {
@@ -508,5 +511,32 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
             tree: Arc::new(RwLock::new(tree)),
             placeholders,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip_hits(ipaddr: &str, remote: &str) -> bool {
+        let users = users_try_from(&serde_json::json!({ "ipaddr": ipaddr }), Access::Allow).unwrap();
+        let id = Id::new(1, 1, None, Some(remote.parse().unwrap()), ClientId::from("c"), None);
+        users[0].hit(&id, None, None, true).0
+    }
+
+    #[test]
+    fn ipaddr_cidr() {
+        assert!(ip_hits("127.0.0.1", "127.0.0.1:1883"));
+        assert!(!ip_hits("127.0.0.1", "127.0.0.2:1883"));
+        assert!(ip_hits("192.168.1.0/24", "192.168.1.200:1883"));
+        assert!(!ip_hits("192.168.1.0/24", "192.168.2.1:1883"));
+        assert!(ip_hits("0.0.0.0/0", "8.8.8.8:1883"));
+        assert!(ip_hits("fd00::/64", "[fd00::abcd]:1883"));
+        assert!(!ip_hits("fd00::/64", "[fd00:0:0:1::1]:1883"));
+        assert!(ip_hits("10.0.0.0/8", "[::ffff:10.1.2.3]:1883"));
+        assert!(!ip_hits("10.0.0.0/8", "[fd00::1]:1883"));
+        for bad in ["1.2.3.4/33", "x/24", "1.2.3.4/", "localhost"] {
+            assert!(users_try_from(&serde_json::json!({ "ipaddr": bad }), Access::Allow).is_err(), "{bad}");
+        }
     }
 }
