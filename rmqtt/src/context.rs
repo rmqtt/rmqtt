@@ -552,7 +552,11 @@ pub struct CircuitBreakerConfig {
     /// Failure rate threshold (0.0 – 1.0). Default: 0.25
     pub failure_rate_threshold: f64,
     /// Sliding window configuration (enum — see [`WindowConfig`]).
-    /// Default: `WindowConfig::TimeBased` with [`TimeBasedWindowConfig`] defaults.
+    /// Default: `WindowConfig::CountBased` with [`CountBasedWindowConfig`] defaults.
+    ///
+    /// `TimeBased` is currently not recommended: the pinned circuit-breaker
+    /// dependency rescans the whole window under the circuit mutex on every
+    /// call, so its per-call cost grows with call rate × duration.
     pub window: WindowConfig,
     /// Minimum number of calls before the breaker can trip. Default: 10
     pub minimum_number_of_calls: usize,
@@ -594,7 +598,9 @@ impl From<CountBasedWindowConfig> for WindowConfig {
 pub struct TimeBasedWindowConfig {
     /// 滑动窗口时间跨度。默认: 45s
     pub sliding_window_duration: Duration,
-    /// 最大跟踪调用数（影响 `minimum_number_of_calls` 默认值）。默认: 20
+    /// 半开状态放行的探测调用数。默认: 20
+    ///
+    /// 不是窗口记录数上限：窗口内记录数 = 调用速率 × `sliding_window_duration`。
     pub sliding_window_size: usize,
 }
 
@@ -612,8 +618,8 @@ impl From<TimeBasedWindowConfig> for WindowConfig {
 
 /// 滑动窗口配置枚举。
 ///
-/// - `CountBased` — 基于调用次数的滑动窗口
-/// - `TimeBased` — 基于时间跨度的滑动窗口
+/// - `CountBased` — 基于调用次数的滑动窗口（默认）
+/// - `TimeBased` — 基于时间跨度的滑动窗口（当前不推荐）
 #[derive(Debug, Clone)]
 pub enum WindowConfig {
     /// 基于调用次数的滑动窗口（携带 `CountBasedWindowConfig`）
@@ -624,7 +630,7 @@ pub enum WindowConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self::TimeBased(TimeBasedWindowConfig::default())
+        Self::CountBased(CountBasedWindowConfig::default())
     }
 }
 

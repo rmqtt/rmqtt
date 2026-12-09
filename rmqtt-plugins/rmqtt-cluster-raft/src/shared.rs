@@ -518,10 +518,15 @@ impl ClusterShared {
                     let replys = futures::future::join_all(fut_senders).await;
                     for (node_id, reply) in replys {
                         if let Err(e) = reply {
-                            log::warn!(
-                                "forwards Message::ForwardsTo to other node, from: {from:?}, to: {node_id:?}, error: {e}"
-                            );
-                            //@TODO messasge dropped
+                            // An OPEN refusal is counted (and rate-limited) in
+                            // `rmqtt::grpc::circuit_open_drops`, so warn only for
+                            // the other failures here.
+                            if !rmqtt::grpc::is_circuit_open(&e) {
+                                log::warn!(
+                                    "forwards Message::ForwardsTo to other node, from: {from:?}, to: {node_id:?}, error: {e}"
+                                );
+                            }
+                            // Dropped: the peer refused the call or the transfer failed.
                         }
                     }
                     scx.stats.forwards.dec();

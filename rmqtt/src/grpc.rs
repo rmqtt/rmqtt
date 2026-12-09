@@ -52,6 +52,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -440,9 +441,7 @@ impl GrpcClient {
         let result = self.send_service.clone().ready().await?.call(GrpcCall { req, timeout, quick }).await;
 
         result.map_err(|e| match e {
-            CircuitBreakerError::OpenCircuit => {
-                anyhow::anyhow!("gRPC circuit breaker is OPEN, skipping send_message")
-            }
+            CircuitBreakerError::OpenCircuit => circuit_open_error("send_message"),
             CircuitBreakerError::Inner(e) => e,
         })
     }
@@ -485,9 +484,7 @@ impl GrpcClient {
         let result = self.notify_service.clone().ready().await?.call(GrpcCall { req, timeout, quick }).await;
 
         result.map_err(|e| match e {
-            CircuitBreakerError::OpenCircuit => {
-                anyhow::anyhow!("gRPC circuit breaker is OPEN, skipping notify")
-            }
+            CircuitBreakerError::OpenCircuit => circuit_open_error("notify"),
             CircuitBreakerError::Inner(e) => e,
         })
     }
@@ -497,6 +494,65 @@ impl GrpcClient {
 ///
 /// Values below 1000 are reserved for internal broker messages.
 pub type MessageType = u64;
+
+/// Marker carried by an [`anyhow::Error`] when a cluster call was refused
+/// because the peer's circuit breaker is `OPEN`.
+///
+/// The `Display` text is the string those errors used before, so existing log
+/// filters keep matching; the type exists so callers can tell "refused, nothing
+/// was sent" apart from a transport error with [`is_circuit_open`] instead of
+/// matching on the message text. A refused call never reaches the peer: the
+/// caller drops the message, which is why every refusal is counted in
+/// [`circuit_open_drops`].
+#[derive(Debug)]
+pub struct CircuitOpen {
+    op: &'static str,
+}
+
+impl std::fmt::Display for CircuitOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "gRPC circuit breaker is OPEN, skipping {}", self.op)
+    }
+}
+
+impl std::error::Error for CircuitOpen {}
+
+/// Cluster calls refused so far because a peer's circuit breaker was `OPEN`.
+///
+/// Those messages were **not** sent — the cluster plugins drop them — so this is
+/// the per-process count of forwards lost to the breaker. Published where the
+/// cluster plugins expose their `attrs()`, next to `transfer_queue_len`.
+static CIRCUIT_OPEN_DROPS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the current count of calls refused by an open breaker.
+#[inline]
+pub fn circuit_open_drops() -> u64 {
+    CIRCUIT_OPEN_DROPS.load(Ordering::Relaxed)
+}
+
+/// Returns `true` when `err` is the "peer circuit breaker is OPEN" refusal.
+#[inline]
+pub fn is_circuit_open(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<CircuitOpen>().is_some()
+}
+
+/// Builds the OPEN refusal, counting it and logging every 1st and 1000th one.
+///
+/// The refusal happens per message, so logging each of them (as the call sites
+/// used to) turns an open breaker into a log flood at forward rates; the counter
+/// keeps the number exact and the warn keeps the incident visible.
+#[inline]
+fn circuit_open_error(op: &'static str) -> anyhow::Error {
+    let n = CIRCUIT_OPEN_DROPS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || n.is_multiple_of(1000) {
+        log::warn!(
+            "peer circuit breaker is OPEN: {n} cluster call(s) refused so far (latest: skipping {op}), \
+             those messages are dropped. Check the peer's circuit_breaker state and the forward path \
+             latency."
+        );
+    }
+    anyhow::Error::new(CircuitOpen { op })
+}
 
 /// Cluster message payloads for inter-node operations.
 ///
@@ -686,7 +742,11 @@ impl MessageSender {
         match reply {
             Ok(reply) => Ok(reply),
             Err(e) => {
-                log::warn!("error sending message, {e}");
+                // An OPEN refusal is already counted and rate-limited in
+                // `circuit_open_error`; logging it here too would double up.
+                if !is_circuit_open(&e) {
+                    log::warn!("error sending message, {e}");
+                }
                 Err(e)
             }
         }
@@ -703,7 +763,10 @@ impl MessageSender {
         match reply {
             Ok(()) => Ok(()),
             Err(e) => {
-                log::warn!("error notify message, {e}");
+                // See `send`: the OPEN refusal is counted and rate-limited once.
+                if !is_circuit_open(&e) {
+                    log::warn!("error notify message, {e}");
+                }
                 Err(e)
             }
         }

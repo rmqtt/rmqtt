@@ -135,13 +135,25 @@ mqtt.max_sessions = 0
 #circuit_breaker.failure_rate_threshold = 0.35
 
 ##Sliding window type: "CountBased" or "TimeBased".
-##  CountBased — window slides after N calls (sliding_window_size).
-##  TimeBased  — window slides after a fixed duration (e.g. 45s).
-##Default: "TimeBased"
-#circuit_breaker.sliding_window_type = "TimeBased"
+##  CountBased — window slides after N calls (sliding_window_size). This is the
+##               default: the window length in time is size / call rate, so a
+##               busy link judges the last few milliseconds and an idle one the
+##               last few seconds.
+##  TimeBased  — window slides after a fixed duration (e.g. 45s). Currently NOT
+##               recommended: the pinned circuit-breaker dependency keeps one
+##               record per call in the last `sliding_window_duration` and
+##               rescans the whole window under the circuit mutex on every
+##               call, so the cost per forward grows with rate x duration.
+##               Use CountBased until a bucketed window lands.
+##Default: "CountBased"
+#circuit_breaker.sliding_window_type = "CountBased"
 
 ##Sliding window size (number of calls) for CountBased type.
-##For TimeBased, this value sets the max tracked calls (fallback for minimum_number_of_calls).
+##For TimeBased this is NOT a record cap — the window holds one record per call
+##made in `sliding_window_duration`. There it only sets the fallback for the
+##half-open permit count.
+##Note: with CountBased the minimum sample size is max(minimum_number_of_calls,
+##this value) — the shipped 10 is effectively 20.
 ##Default: 20
 #circuit_breaker.sliding_window_size = 20
 

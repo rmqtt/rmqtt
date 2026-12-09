@@ -1,5 +1,6 @@
-//! Issue #547 — the default `TimeBased` circuit-breaker window on the gRPC
-//! forward path costs a **full window scan per call**, under a single mutex.
+//! Issue #547 — the `TimeBased` circuit-breaker window (the shipped default
+//! until 0.25.0, now opt-in only) on the gRPC forward path costs a **full
+//! window scan per call**, under a single mutex.
 //!
 //! # The report
 //!
@@ -26,9 +27,9 @@
 //!   (`for record in &self.call_records`) to recompute total / failures /
 //!   slow — on every single call, while holding
 //!   `Arc<tokio::sync::Mutex<Circuit>>` (`lib.rs`, `call()`).
-//! * `poll_ready` takes the same mutex with `try_lock`; when it fails it
-//!   returns `Pending` behind a 1 ms sleep, so contention turns into latency
-//!   on top of the scan.
+//! * `poll_ready` only touches the mutex in `backpressure` mode, which rmqtt
+//!   leaves off, so `.ready()` resolves immediately: the per-call cost is the
+//!   two `lock().await` sites — `try_acquire`, then the result recording.
 //! * `GrpcClient` (`rmqtt/src/grpc.rs`) wraps the *mailbox push* — a nearly
 //!   free operation — in exactly this layer, so the breaker's cost is the
 //!   forward path's cost. Both `send_message` and `notify` are covered, which
@@ -52,7 +53,7 @@
 //! scheme is self-limiting, because the steady-state rate solves
 //! `rate = 1 / (a · duration · rate)` (a ≈ 3.3e-10 s per record), i.e.
 //! `rate ≈ 1 / √(a · duration)` — about **8 k calls/s per gRPC link** at the
-//! default 45 s window, no matter how fast the link or the machine is. The
+//! 45 s window, no matter how fast the link or the machine is. The
 //! reporter asks for 12 500 msg/s on a path that crosses one broker, so the
 //! 45 s window would hold ~187 500 records and the forward path can never
 //! keep up; the two-broker ring forwards 4 166 msg/s per link, which is why
@@ -61,7 +62,8 @@
 //! Upstream has not fixed it: `main` (0.11 – 0.14) still keeps per-call
 //! records and still rescans them in `time_based_stats`. Upgrading the
 //! dependency is therefore **not** a fix; the choices are a different default
-//! window, a bucketed/incremental breaker of our own, or replacing the layer.
+//! window (taken in 0.25.0 — the shipped default is now `CountBased`), a
+//! bucketed/incremental breaker of our own, or replacing the layer.
 //!
 //! # Why the reproduction is in-process, not a cluster run
 //!
@@ -144,6 +146,12 @@ const SUITE: &str = "issue547";
 // `build_circuit_breaker_layer` (rmqtt/src/grpc.rs) — reproduced here field by
 // field. [`shipped_defaults_conflict`] fails the cases if the broker's side
 // moves, so this copy cannot silently drift away from what ships.
+//
+// The shipped `sliding_window_type` is `CountBased` since 0.25.0. The two
+// `TimeBased` arms below build their window explicitly, so they keep measuring
+// the O(n) defect that the default no longer selects; `SLIDING_WINDOW_SIZE` and
+// `SLIDING_WINDOW_DURATION` are still the shipped values (both are used by the
+// `TimeBased` arm and by the guard).
 
 const FAILURE_RATE_THRESHOLD: f64 = 0.35;
 const SLIDING_WINDOW_SIZE: usize = 20;
@@ -172,7 +180,7 @@ const RAMP_CALLS: usize = 120_000;
 const FINAL_BLOCK_CALLS: usize = 20_000;
 /// Records in the window when the second block starts (warm-up + first block +
 /// ramp = 135 000 — the same order of magnitude as the ~187 500 records a
-/// 4 166 msg/s forward link accumulates in the default 45 s window). The ramp
+/// 4 166 msg/s forward link accumulates in the 45 s window). The ramp
 /// dominates the runtime, which is why it is not taken all the way to 200 000:
 /// in a debug build every TimeBased ramp call pays the unoptimised scan.
 const WINDOW_RECORDS: usize = WARMUP_CALLS + FIRST_BLOCK_CALLS + RAMP_CALLS;
@@ -304,9 +312,9 @@ fn breaker(shape: WindowShape) -> CircuitBreaker<NoopService, DefaultClassifier>
 fn shipped_defaults_conflict() -> Option<String> {
     let d = rmqtt_conf::CircuitBreaker::default();
     let mut diffs = Vec::new();
-    if d.sliding_window_type.as_str() != "TimeBased" {
+    if d.sliding_window_type.as_str() != "CountBased" {
         diffs.push(format!(
-            "sliding_window_type: shipped {:?}, mirrored \"TimeBased\"",
+            "sliding_window_type: shipped {:?}, mirrored \"CountBased\"",
             d.sliding_window_type
         ));
     }
@@ -355,9 +363,9 @@ fn shipped_defaults_conflict() -> Option<String> {
     (!diffs.is_empty()).then(|| {
         format!(
             "the circuit-breaker defaults shipped by `rmqtt-conf` changed, so these cases no longer \
-             measure the shipped TimeBased window: {}. Update the constants in this module (and the \
-             issue #547 analysis) to the new defaults. Also note `sliding_window_size` has no upper-bound \
-             effect on the TimeBased window in the dependency — it is not a record cap.",
+             measure the TimeBased configuration they describe: {}. Update the constants in this module \
+             (and the issue #547 analysis) to the new defaults. Also note `sliding_window_size` has no \
+             upper-bound effect on the TimeBased window in the dependency — it is not a record cap.",
             diffs.join("; ")
         )
     })
@@ -572,7 +580,8 @@ fn worker_count() -> usize {
 
 /// The occluded-defect wording shared by the two reproducing cases.
 fn defect_note() -> &'static str {
-    "the default TimeBased circuit-breaker window puts an O(n) scan on every gRPC forward call \
+    "the TimeBased circuit-breaker window (no longer the shipped default) puts an O(n) scan on \
+     every gRPC forward call \
      (tower-resilience-circuitbreaker 0.10.1 `time_based_stats()` walks the whole \
      `VecDeque<CallRecord>` under the circuit mutex), so per-call cost grows with the records the \
      window holds — at 45s and a 4166 msg/s forward link that is ~187500 records. Note \
@@ -750,7 +759,7 @@ impl TestCase for Issue547CountBasedWindowScanCostTest {
 /// with its own window is self-limiting, so once the window holds the records of
 /// the last `duration` at rate `r`, the achievable rate collapses to
 /// `1 / √(a · duration)` regardless of how much load is offered — ~8 k calls/s
-/// per gRPC link at the default 45 s. In the report that ceiling sat below the
+/// per gRPC link at 45 s. In the report that ceiling sat below the
 /// 12 500 msg/s the deployment needed, the backlog grew, and a broker OOMed.
 pub struct Issue547TimeBasedConcurrentCeilingTest;
 
@@ -803,7 +812,8 @@ impl TestCase for Issue547TimeBasedConcurrentCeilingTest {
         let ratio = late / early;
         if ratio < DECAY_FLOOR {
             let detail = format!(
-                "issue #547 reproduced: throughput through the default TimeBased circuit breaker decays as \
+                "issue #547 reproduced: throughput through the TimeBased circuit breaker (no longer the \
+                 shipped default) decays as \
                  its window fills, because every call rescans the window under the circuit mutex \
                  (tower-resilience-circuitbreaker 0.10.1) — the scheme caps itself at ~1/sqrt(a*window) \
                  rather than serving the offered rate, which is how a 12500 msg/s cluster forward path ends \

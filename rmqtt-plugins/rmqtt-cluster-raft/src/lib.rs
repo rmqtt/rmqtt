@@ -462,6 +462,10 @@ impl Plugin for ClusterPlugin {
             "raft_status": raft_status,
             "raft_pears": pears,
             "client_states": self.router.states_count(),
+            // Cluster calls refused because a peer's circuit breaker was OPEN;
+            // those messages were dropped, so this is the loss caused by an open
+            // breaker since start.
+            "circuit_open_drops": rmqtt::grpc::circuit_open_drops(),
             "task_exec_queue": {
                 "waiting_count": self.exec.waiting_count(),
                 "active_count": self.exec.active_count(),

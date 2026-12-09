@@ -171,6 +171,10 @@ impl Plugin for ClusterPlugin {
         }
         json!({
             "grpc_clients": nodes,
+            // Cluster calls refused because a peer's circuit breaker was OPEN;
+            // those messages were dropped, so this is the loss caused by an open
+            // breaker since start.
+            "circuit_open_drops": rmqtt::grpc::circuit_open_drops(),
         })
     }
 }

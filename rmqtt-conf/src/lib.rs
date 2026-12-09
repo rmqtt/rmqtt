@@ -436,11 +436,21 @@ pub struct CircuitBreaker {
     #[serde(default = "CircuitBreaker::failure_rate_threshold_default")]
     pub failure_rate_threshold: f64,
 
-    /// Sliding window type: `"CountBased"` or `"TimeBased"`.
+    /// Sliding window type: `"CountBased"` (default) or `"TimeBased"`.
+    ///
+    /// `TimeBased` is currently not recommended: the pinned circuit-breaker
+    /// dependency stores one record per call made in `sliding_window_duration`
+    /// and rescans that whole window under the circuit mutex on every call, so
+    /// the per-call cost grows with call rate × duration. An unrecognised value
+    /// falls back to `CountBased` with a warning.
     #[serde(default = "CircuitBreaker::sliding_window_type_default")]
     pub sliding_window_type: String,
 
     /// Sliding window size (number of calls) for `CountBased` type.
+    ///
+    /// Not a record cap for `TimeBased` (there it is only the fallback for the
+    /// half-open permit count), and with `CountBased` the effective minimum
+    /// sample size is `max(minimum_number_of_calls, this value)`.
     #[serde(default = "CircuitBreaker::sliding_window_size_default")]
     pub sliding_window_size: usize,
 
@@ -495,7 +505,7 @@ impl CircuitBreaker {
         0.35
     }
     fn sliding_window_type_default() -> String {
-        "TimeBased".to_string()
+        "CountBased".to_string()
     }
     fn sliding_window_size_default() -> usize {
         20
