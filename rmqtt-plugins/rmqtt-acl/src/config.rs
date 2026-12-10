@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::{anyhow, ensure, Context};
+use anyhow::{anyhow, bail, ensure, Context};
 use ipnet::IpNet;
 use serde::de::{self, Deserializer};
 use serde::ser;
@@ -303,11 +303,28 @@ fn redact(v: Value) -> Value {
 /// client ID, IP address, MQTT protocol version, or match all clients.
 #[derive(Debug, Clone)]
 pub enum User {
-    Username(UserName, Option<RedactedPassword>, Superuser),
+    Username(UserNameMatch, Option<RedactedPassword>, Superuser),
     Clientid(ClientId),
     Ipaddr(IpNet),
     Protocol(u8), //MQTT Protocol Ver, 3=MQTT 3.1, 4=MQTT 3.11, 5=MQTT 5.0
     All,
+}
+
+/// How a username is matched: literally or by prefix.
+#[derive(Debug, Clone)]
+pub enum UserNameMatch {
+    Eq(UserName),
+    Prefix(UserName),
+}
+
+impl UserNameMatch {
+    #[inline]
+    fn is_match(&self, name: &str) -> bool {
+        match self {
+            UserNameMatch::Eq(n) => n == name,
+            UserNameMatch::Prefix(n) => name.starts_with(&**n),
+        }
+    }
 }
 
 impl User {
@@ -327,11 +344,11 @@ impl User {
             User::Username(name1, password1, superuser) => {
                 match (id.username.as_ref(), password, password1, allow) {
                     (Some(name2), Some(password2), Some(password1), true) => {
-                        (name1 == name2 && password1.0 == *password2, *superuser)
+                        (name1.is_match(name2) && password1.0 == *password2, *superuser)
                     }
-                    (Some(name2), Some(_), &Some(_), false) => (name1 == name2, false),
-                    (Some(name2), _, None, true) => (name1 == name2, *superuser),
-                    (Some(name2), _, None, false) => (name1 == name2, false),
+                    (Some(name2), Some(_), &Some(_), false) => (name1.is_match(name2), false),
+                    (Some(name2), _, None, true) => (name1.is_match(name2), *superuser),
+                    (Some(name2), _, None, false) => (name1.is_match(name2), false),
                     (Some(_), None, Some(_), _) => (false, false),
                     (None, _, _, _) => (false, false),
                 }
@@ -428,6 +445,30 @@ impl std::convert::TryFrom<&serde_json::Value> for Access {
     }
 }
 
+/// Parses a `user = { <kind> = "<value>" }` matcher, where `<kind>` is `eq`
+/// or `prefix`.
+///
+/// # Errors
+///
+/// Returns an error if the map does not have exactly one key, the key is
+/// unknown, the value is not a string, or a `prefix` is empty (it would match
+/// every username).
+fn parse_matcher(map: &serde_json::Map<String, Value>) -> Result<UserNameMatch> {
+    let mut entries = map.iter();
+    let (Some((key, value)), None) = (entries.next(), entries.next()) else {
+        bail!("user matcher must have exactly one of 'eq' or 'prefix'");
+    };
+    let value = value.as_str().ok_or_else(|| anyhow!("user matcher '{key}' must be a string"))?;
+    match key.as_str() {
+        "eq" => Ok(UserNameMatch::Eq(UserName::from(value))),
+        "prefix" => {
+            ensure!(!value.is_empty(), "user matcher 'prefix' must not be empty");
+            Ok(UserNameMatch::Prefix(UserName::from(value)))
+        }
+        _ => bail!("user matcher '{key}' is not recognized, expected 'eq' or 'prefix'"),
+    }
+}
+
 /// Parses the `user` condition with its `password` and `superuser` options;
 /// `None` if the rule has no `user`. Value types are checked by [`users_try_from`].
 ///
@@ -437,11 +478,14 @@ impl std::convert::TryFrom<&serde_json::Value> for Access {
 fn username_try_from(map: &serde_json::Map<String, Value>, access: Access) -> Result<Option<User>> {
     let password = map.get("password").and_then(|v| v.as_str());
     let superuser = map.get("superuser").and_then(|v| v.as_bool());
-    let Some(name) = map.get("user").and_then(|v| v.as_str()) else {
-        ensure!(password.is_none() && superuser.is_none(), "'password' and 'superuser' require 'user'");
-        return Ok(None);
+    let name = match map.get("user") {
+        Some(Value::String(name)) => UserNameMatch::Eq(UserName::from(name.as_str())),
+        Some(Value::Object(matcher)) => parse_matcher(matcher)?,
+        _ => {
+            ensure!(password.is_none() && superuser.is_none(), "'password' and 'superuser' require 'user'");
+            return Ok(None);
+        }
     };
-    let name = UserName::from(name);
     Ok(Some(match access {
         Access::Deny => User::Username(name, None, false),
         Access::Allow => User::Username(
@@ -473,7 +517,9 @@ fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
     for (key, value) in map {
         match (key.as_str(), value) {
             // Handled by `username_try_from`.
-            ("user" | "password", Value::String(_)) | ("superuser", Value::Bool(_)) => {}
+            ("user", Value::String(_) | Value::Object(_))
+            | ("password", Value::String(_))
+            | ("superuser", Value::Bool(_)) => {}
             ("clientid", Value::String(c)) => users.push(User::Clientid(ClientId::from(c.as_str()))),
             ("ipaddr", Value::String(ip)) => {
                 let net = ip.parse::<IpNet>().or_else(|_| ip.parse::<IpAddr>().map(IpNet::from));
@@ -658,5 +704,23 @@ mod tests {
         assert!(!ok(json!({ "user": "a", "protocol": "4" })));
         assert!(!ok(json!("everyone")));
         assert!(Rule::try_from(&json!(["deny", { "usre": "alice" }, "publish", ["#"]])).is_err());
+    }
+
+    #[test]
+    fn username_matchers() {
+        let m = |kind: &str, v: &str| json!({ "user": { kind: v } });
+        assert!(hit(m("eq", "dev"), "dev"));
+        assert!(!hit(m("eq", "dev"), "dev1"));
+        assert!(hit(m("prefix", "dev-"), "dev-1"));
+        assert!(hit(m("prefix", "dev-"), "dev-"));
+        assert!(!hit(m("prefix", "dev-"), "xdev-1"));
+
+        let err = |cfg: Value| users_try_from(&cfg, Access::Allow).is_err();
+        assert!(err(m("prefix", "")));
+        assert!(err(m("postfix", "x")));
+        assert!(err(m("re", "x")));
+        assert!(err(json!({ "user": {} })));
+        assert!(err(json!({ "user": { "eq": "a", "prefix": "a" } })));
+        assert!(err(json!({ "user": { "prefix": 1 } })));
     }
 }
