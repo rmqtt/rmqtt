@@ -579,7 +579,11 @@ them under the circuit mutex.
 
 Both window types get the **same** load shape and one case each, so the report
 reads as an A/B. The `TimeBased` pair reproduces the defect (red until fixed);
-the `CountBased` pair is the positive control and must stay green.
+the `CountBased` pair is the positive control and must stay green. Since 0.25.0
+the **shipped default is `CountBased`**, so the `TimeBased` pair guards an option
+that is still supported but no longer recommended — it no longer describes what
+ships (`shipped_defaults_conflict()` fails the cases if the mirrored defaults
+drift).
 
 | Case | Arm | Load | Assertion |
 |------|-----|------|-----------|

@@ -79,10 +79,27 @@ async fn run() -> Result<()> {
             "CountBased" => WindowConfig::CountBased(CountBasedWindowConfig {
                 sliding_window_size: cb.sliding_window_size,
             }),
-            _ => WindowConfig::TimeBased(TimeBasedWindowConfig {
-                sliding_window_duration: cb.sliding_window_duration,
-                sliding_window_size: cb.sliding_window_size,
-            }),
+            "TimeBased" => {
+                log::warn!(
+                    "circuit_breaker.sliding_window_type = \"TimeBased\" is currently not recommended: the \
+                     pinned circuit-breaker dependency rescans the whole window under the circuit mutex on \
+                     every call, so the per-forward cost grows with call rate x sliding_window_duration. \
+                     Prefer the default \"CountBased\" until a bucketed window lands."
+                );
+                WindowConfig::TimeBased(TimeBasedWindowConfig {
+                    sliding_window_duration: cb.sliding_window_duration,
+                    sliding_window_size: cb.sliding_window_size,
+                })
+            }
+            other => {
+                log::warn!(
+                    "unknown circuit_breaker.sliding_window_type {other:?}, falling back to \"CountBased\" \
+                     (valid values: \"CountBased\", \"TimeBased\")"
+                );
+                WindowConfig::CountBased(CountBasedWindowConfig {
+                    sliding_window_size: cb.sliding_window_size,
+                })
+            }
         };
         CircuitBreakerConfig {
             failure_rate_threshold: cb.failure_rate_threshold,
