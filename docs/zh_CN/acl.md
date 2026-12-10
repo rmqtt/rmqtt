@@ -107,6 +107,11 @@ rules = [
     * `{ user = "dashboard" }`：表明规则仅对 *用户名 (Username)* 为 "dashboard" 的用户生效
     * `{ user = "dashboard", password = "123456", superuser = true }`：当元组第一位为allow时，可以设置password或superuser，表明规则对 *用户名 (
       Username)* 为 "dashboard" 且 *密码(Password)* 为 "123456" 的用户生效; superuser指示此用户为超级用户，在之后发布/订阅消息时将跳过认证直接允许操作。
+    * `{ user = { eq = "dashboard" } }`：与 `{ user = "dashboard" }` 相同
+    * `{ user = { prefix = "dev-" } }`：表明规则仅对 *用户名 (Username)* 以 "dev-" 开头的用户生效。该表只能包含 `eq` 或 `prefix`
+      其中之一；空的 `prefix` 或其他键均为配置错误。
+      **注意：** 前缀规则上的 `password` 与 `superuser` 对 *所有* 以该前缀开头的用户名生效，例如
+      `{ user = { prefix = "dev-" }, superuser = true }` 会使所有这些用户成为超级用户。
     * `{ clientid = "dashboard" }`：表明规则仅对 *客户端标识 (ClientId)* 为 "dashboard" 的用户生效
     * `{ ipaddr = "127.0.0.1" }`：表明规则仅对 *源地址* 为 "127.0.0.1" 的用户生效
     * `{ protocol = 4 }`：表明规则仅对 *MQTT协议版本* 为 3.1.1 的用户生效. MQTT协议版本：3=3.1、4=3.1.1 或 5=5.0
