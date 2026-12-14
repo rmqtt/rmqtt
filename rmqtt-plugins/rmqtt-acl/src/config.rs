@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::anyhow;
+use anyhow::{anyhow, bail, ensure, Context};
 use ipnet::IpNet;
 use serde::de::{self, Deserializer};
 use serde::ser;
@@ -303,11 +303,28 @@ fn redact(v: Value) -> Value {
 /// client ID, IP address, MQTT protocol version, or match all clients.
 #[derive(Debug, Clone)]
 pub enum User {
-    Username(UserName, Option<RedactedPassword>, Superuser),
+    Username(UserNameMatch, Option<RedactedPassword>, Superuser),
     Clientid(ClientId),
     Ipaddr(IpNet),
     Protocol(u8), //MQTT Protocol Ver, 3=MQTT 3.1, 4=MQTT 3.11, 5=MQTT 5.0
     All,
+}
+
+/// How a username is matched: literally or by prefix.
+#[derive(Debug, Clone)]
+pub enum UserNameMatch {
+    Eq(UserName),
+    Prefix(UserName),
+}
+
+impl UserNameMatch {
+    #[inline]
+    fn is_match(&self, name: &str) -> bool {
+        match self {
+            UserNameMatch::Eq(n) => n == name,
+            UserNameMatch::Prefix(n) => name.starts_with(&**n),
+        }
+    }
 }
 
 impl User {
@@ -327,11 +344,11 @@ impl User {
             User::Username(name1, password1, superuser) => {
                 match (id.username.as_ref(), password, password1, allow) {
                     (Some(name2), Some(password2), Some(password1), true) => {
-                        (name1 == name2 && password1.0 == *password2, *superuser)
+                        (name1.is_match(name2) && password1.0 == *password2, *superuser)
                     }
-                    (Some(name2), Some(_), &Some(_), false) => (name1 == name2, false),
-                    (Some(name2), _, None, true) => (name1 == name2, *superuser),
-                    (Some(name2), _, None, false) => (name1 == name2, false),
+                    (Some(name2), Some(_), &Some(_), false) => (name1.is_match(name2), false),
+                    (Some(name2), _, None, true) => (name1.is_match(name2), *superuser),
+                    (Some(name2), _, None, false) => (name1.is_match(name2), false),
                     (Some(_), None, Some(_), _) => (false, false),
                     (None, _, _, _) => (false, false),
                 }
@@ -428,62 +445,101 @@ impl std::convert::TryFrom<&serde_json::Value> for Access {
     }
 }
 
-fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
-    let err_msg = format!("ACL Rule config error, user config is {:?}", RedactedJson(user_cfg.clone()));
-    let users = match user_cfg {
-        Value::String(all) => {
-            if all.to_lowercase() == "all" {
-                Ok(vec![User::All])
-            } else {
-                Err(anyhow!(err_msg))
-            }
-        }
-        Value::Object(map) => {
-            let name = map.get("user").and_then(|v| v.as_str());
-            let password = map.get("password");
-            let superuser = map.get("superuser").and_then(|v| v.as_bool());
-            let clientid = map.get("clientid").and_then(|v| v.as_str());
-            let ipaddr = map.get("ipaddr").and_then(|v| v.as_str());
-            let mqtt_protocol = map.get("protocol").and_then(|v| v.as_u64());
-
-            let mut users = Vec::new();
-            if let Some(name) = name {
-                match access {
-                    Access::Allow => {
-                        let password = match password {
-                            Some(Value::String(p)) => Some(RedactedPassword(Password::from(p.to_owned()))),
-                            None => None,
-                            _ => return Err(anyhow!(err_msg)),
-                        };
-                        let superuser = superuser.unwrap_or_default();
-                        users.push(User::Username(UserName::from(name), password, superuser));
-                    }
-                    Access::Deny => {
-                        users.push(User::Username(UserName::from(name), None, false));
-                    }
-                }
-            }
-
-            if let Some(clientid) = clientid {
-                users.push(User::Clientid(ClientId::from(clientid)));
-            }
-
-            if let Some(ipaddr) = ipaddr {
-                let net = ipaddr
-                    .parse::<IpNet>()
-                    .or_else(|_| ipaddr.parse::<IpAddr>().map(IpNet::from))
-                    .map_err(|_| anyhow!(err_msg))?;
-                users.push(User::Ipaddr(net));
-            }
-
-            if let Some(mqtt_protocol) = mqtt_protocol {
-                users.push(User::Protocol(mqtt_protocol as u8));
-            }
-            Ok(users)
-        }
-        _ => Err(anyhow!(err_msg)),
+/// Parses a `user = { <kind> = "<value>" }` matcher, where `<kind>` is `eq`
+/// or `prefix`.
+///
+/// # Errors
+///
+/// Returns an error if the map does not have exactly one key, the key is
+/// unknown, the value is not a string, or a `prefix` is empty (it would match
+/// every username).
+fn parse_matcher(map: &serde_json::Map<String, Value>) -> Result<UserNameMatch> {
+    let mut entries = map.iter();
+    let (Some((key, value)), None) = (entries.next(), entries.next()) else {
+        bail!("user matcher must have exactly one of 'eq' or 'prefix'");
     };
-    users
+    let value = value.as_str().ok_or_else(|| anyhow!("user matcher '{key}' must be a string"))?;
+    match key.as_str() {
+        "eq" => Ok(UserNameMatch::Eq(UserName::from(value))),
+        "prefix" => {
+            ensure!(!value.is_empty(), "user matcher 'prefix' must not be empty");
+            Ok(UserNameMatch::Prefix(UserName::from(value)))
+        }
+        _ => bail!("user matcher '{key}' is not recognized, expected 'eq' or 'prefix'"),
+    }
+}
+
+/// Parses the `user` condition with its `password` and `superuser` options;
+/// `None` if the rule has no `user`. Value types are checked by [`users_try_from`].
+///
+/// # Errors
+///
+/// Returns an error if `password` or `superuser` is set without `user`.
+fn username_try_from(map: &serde_json::Map<String, Value>, access: Access) -> Result<Option<User>> {
+    let password = map.get("password").and_then(|v| v.as_str());
+    let superuser = map.get("superuser").and_then(|v| v.as_bool());
+    let name = match map.get("user") {
+        Some(Value::String(name)) => UserNameMatch::Eq(UserName::from(name.as_str())),
+        Some(Value::Object(matcher)) => parse_matcher(matcher)?,
+        _ => {
+            ensure!(password.is_none() && superuser.is_none(), "'password' and 'superuser' require 'user'");
+            return Ok(None);
+        }
+    };
+    Ok(Some(match access {
+        Access::Deny => User::Username(name, None, false),
+        Access::Allow => User::Username(
+            name,
+            password.map(|p| RedactedPassword(Password::from(p.to_owned()))),
+            superuser.unwrap_or_default(),
+        ),
+    }))
+}
+
+/// Parses a rule's condition column: `"all"` or a map of conditions that must
+/// all hold.
+///
+/// # Errors
+///
+/// Returns an error for anything else, for an unknown key or a value of the
+/// wrong type in the map, and for a map without any condition, which would
+/// otherwise match every client.
+fn users_try_from(user_cfg: &Value, access: Access) -> Result<Vec<User>> {
+    let context = || format!("ACL Rule config error, user config is {:?}", RedactedJson(user_cfg.clone()));
+    let Value::Object(map) = user_cfg else {
+        return match user_cfg {
+            Value::String(all) if all.eq_ignore_ascii_case("all") => Ok(vec![User::All]),
+            _ => Err(anyhow!("expected \"all\" or a map")).with_context(context),
+        };
+    };
+    let mut users = Vec::with_capacity(map.len());
+    users.extend(username_try_from(map, access).with_context(context)?);
+    for (key, value) in map {
+        match (key.as_str(), value) {
+            // Handled by `username_try_from`.
+            ("user", Value::String(_) | Value::Object(_))
+            | ("password", Value::String(_))
+            | ("superuser", Value::Bool(_)) => {}
+            ("clientid", Value::String(c)) => users.push(User::Clientid(ClientId::from(c.as_str()))),
+            ("ipaddr", Value::String(ip)) => {
+                let net = ip.parse::<IpNet>().or_else(|_| ip.parse::<IpAddr>().map(IpNet::from));
+                let net = net.map_err(|_| anyhow!("'ipaddr' = {ip} is not an IP address or CIDR range"));
+                users.push(User::Ipaddr(net.with_context(context)?));
+            }
+            ("protocol", Value::Number(n)) => {
+                let protocol = n.as_u64().and_then(|p| u8::try_from(p).ok());
+                let protocol = protocol.ok_or_else(|| anyhow!("'protocol' = {n} is not a protocol level"));
+                users.push(User::Protocol(protocol.with_context(context)?));
+            }
+            _ => {
+                let value = redact(serde_json::json!({ key: value }));
+                return Err(anyhow!("unknown key or wrong type: {value}")).with_context(context);
+            }
+        }
+    }
+    // `Rule::hit` treats no conditions as a match, so an empty rule would apply to everyone.
+    ensure!(!users.is_empty(), "rule has no condition: {:?}", RedactedJson(user_cfg.clone()));
+    Ok(users)
 }
 
 impl std::convert::TryFrom<Option<&serde_json::Value>> for Control {
@@ -619,5 +675,52 @@ mod tests {
             let err = PluginConfig::parse_rules(json!([rule])).unwrap_err().to_string();
             assert!(!err.contains(SECRET), "{err}");
         }
+    }
+
+    fn hit(cfg: Value, username: &str) -> bool {
+        let rule = Rule::try_from(&json!(["allow", cfg])).unwrap();
+        let id = Id::new(1, 0, None, None, ClientId::from("c"), Some(UserName::from(username)));
+        rule.hit(&id, None, None, true).0
+    }
+
+    #[test]
+    fn rule_conditions_are_whitelisted() {
+        let ok = |cfg: Value| users_try_from(&cfg, Access::Allow).is_ok();
+        assert!(ok(json!("all")));
+        assert!(ok(json!({ "user": "a", "password": "p", "superuser": true })));
+        assert!(ok(json!({ "user": "a", "clientid": "c", "ipaddr": "127.0.0.1", "protocol": 4 })));
+        assert!(hit(json!({ "user": "a" }), "a"));
+        assert!(!hit(json!({ "user": "a" }), "b"));
+
+        // Each of these used to load and then match every client.
+        assert!(!ok(json!({ "usre": "alice" })));
+        assert!(!ok(json!({ "clientid": 123 })));
+        assert!(!ok(json!({ "user": 1 })));
+        assert!(!ok(json!({})));
+        assert!(!ok(json!({ "password": "p" })));
+        // Wrong types next to a valid condition.
+        assert!(!ok(json!({ "user": "a", "superuser": "yes" })));
+        assert!(!ok(json!({ "user": "a", "protocol": 260 })));
+        assert!(!ok(json!({ "user": "a", "protocol": "4" })));
+        assert!(!ok(json!("everyone")));
+        assert!(Rule::try_from(&json!(["deny", { "usre": "alice" }, "publish", ["#"]])).is_err());
+    }
+
+    #[test]
+    fn username_matchers() {
+        let m = |kind: &str, v: &str| json!({ "user": { kind: v } });
+        assert!(hit(m("eq", "dev"), "dev"));
+        assert!(!hit(m("eq", "dev"), "dev1"));
+        assert!(hit(m("prefix", "dev-"), "dev-1"));
+        assert!(hit(m("prefix", "dev-"), "dev-"));
+        assert!(!hit(m("prefix", "dev-"), "xdev-1"));
+
+        let err = |cfg: Value| users_try_from(&cfg, Access::Allow).is_err();
+        assert!(err(m("prefix", "")));
+        assert!(err(m("postfix", "x")));
+        assert!(err(m("re", "x")));
+        assert!(err(json!({ "user": {} })));
+        assert!(err(json!({ "user": { "eq": "a", "prefix": "a" } })));
+        assert!(err(json!({ "user": { "prefix": 1 } })));
     }
 }

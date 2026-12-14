@@ -66,6 +66,8 @@ rules = [
 |--------|-------------|
 | `"all"` | Match any client |
 | `{ user = "username" }` | Match by username |
+| `{ user = { eq = "username" } }` | Same as `{ user = "username" }` |
+| `{ user = { prefix = "dev-" } }` | Match usernames starting with `dev-` (must not be empty). `password`/`superuser` then apply to **every** matching username |
 | `{ ipaddr = "127.0.0.1" }` | Match by IP address |
 | `{ ipaddr = "192.168.1.0/24" }` | Match by CIDR range (IPv4 or IPv6) |
 | `{ clientid = "client123" }` | Match by client ID |
