@@ -13,8 +13,11 @@
 ##                      the wildcard filter `eqdev/+`, which the eq check
 ##                      accepts verbatim.
 ##
-## Both are additive (`term/` and `eqdev/` are prefixes no other rule covers),
-## so they do not change what the reporter's `dev/%c/#` cases observe.
+## All three are additive (`term/`, `eqdev/` and `shared/` are prefixes no other
+## rule covers), so they do not change what the reporter's `dev/%c/#` cases
+## observe. `shared/static` carries no placeholder: it is the control for the
+## per-client scoping of the expanded `eq` entries (rmqtt/rmqtt#572) — a rule
+## without a placeholder must keep applying to every client.
 
 disconnect_if_pub_rejected = true
 
@@ -24,5 +27,6 @@ rules = [
     ["allow", "all", "pubsub", ["dev/%c/#"]],
     ["allow", "all", "pubsub", ["term/%c"]],
     ["allow", "all", "pubsub", [{ eq = "eqdev/%c" }]],
+    ["allow", "all", "pubsub", [{ eq = "shared/static" }]],
     ["deny", "all"]
 ]

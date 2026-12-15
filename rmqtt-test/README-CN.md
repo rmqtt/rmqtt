@@ -245,7 +245,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（162 个用例）— MQTT 3.1.1
+### functional_v311（165 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -332,16 +332,22 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `topic_alias_v5_over_max` 也在服务端开始执行自己广播出去的 Topic Alias Maximum
 > 之后转绿。
 
-> **安全报告复现用例（外部报告，2026-12-04）。** 共 36 个：`functional_v311` 30 个、
-> `functional_v5` 5 个、`chaos` 1 个（跨节点那条，自己起两个广播节点），钉住两条报告结论：`security_acl_placeholder_*`（24 个）证明
+> **安全报告复现用例（外部报告，2026-12-04 与 2026-12-13）。** 共 39 个：`functional_v311` 33 个、
+> `functional_v5` 5 个、`chaos` 1 个（跨节点那条，自己起两个广播节点），钉住报告结论：`security_acl_placeholder_*`（27 个）证明
 > `%c`/`%u` 的值若恰好是通配级（`+`，末级的 `#`，或 `/` 分段后某段为 `+`）、含 `/`、
 > 级内混有 `+`/`#`（`a+b`）、或缺值/空串，会把"每设备一条"的规则放大/折叠到别人的子树 ——
 > **读与写两侧都覆盖**，路径含 filter、`eq`、多占位符、`$` 前缀身份、内置 ACL 的
 > `${clientid}`、自动订阅的 `${clientid}`，以及主题重写的 `${clientid}`/`${username}`
 > （`rmqtt-topic-rewrite` 的 `dest_topic`，拼出来的值本身就是改写后的 filter/topic）。
-> **这 24 个已修复并通过**：替换值不是单个字面级时拒绝替换（该规则不匹配
+> 后续报告（2026-12-13，`rmqtt/rmqtt#572`）补了三个针对 `eq` 形式**作用域**的用例：
+> 带 `%c`/`%u` 的 `eq` 规则按客户端展开后，结果被写进规则级的共享精确匹配集合，
+> 于是别的客户端能继承它展开出的精确主题（订阅与发布两侧），而且该条目在产生它的客户端
+> 断开后仍然存在（`security_acl_placeholder_eq_cross_client_v311`、
+> `_eq_disconnect_residue_v311`、`_eq_username_v311`，第一条还保留静态 `eq` 条目作
+> 正向对照，证明修复没有把静态规则一并收窄）。**这 27 个已修复并通过**：替换值不是单个字面级时拒绝替换（该规则不匹配
 > 任何主题 / 该条自动订阅被跳过），由后面的 `deny` 兜底决定（返回错误反而会让整批规则被
-> 丢弃、`AuthInfo` 为空）。
+> 丢弃、`AuthInfo` 为空）；带占位符的 `eq` 条目改为在授权检查时
+> 按请求方即时展开比对、不落存储，只对产生它的客户端生效。
 > `security_session_takeover_*`（12 个：4 个复现 —— 两个协议的离线接管、在线接管、拒绝后重连
 > —— 加两个协议的 `clean_session = 1` 边界锁、2 个 `*_same_user_control_*` 正向对照、
 > 匿名↔具名一对、密码轮换锁、**重启后由 `rebuild_offline_sessions` 从 sled 重建的会话**，

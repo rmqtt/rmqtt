@@ -24,7 +24,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::{self, sync::RwLock};
 
-use rmqtt::topic::is_literal_topic_level;
 use rmqtt::{
     codec::v5::SubscribeAckReason,
     context::ServerContext,
@@ -36,7 +35,7 @@ use rmqtt::{
     Result,
 };
 
-use config::{Access, Control, PluginConfig, PH_C, PH_U};
+use config::{placeholder_values_are_literal, Access, Control, PluginConfig, PH_C, PH_U};
 
 mod config;
 
@@ -120,20 +119,6 @@ impl AclHandler {
     }
 }
 
-/// Whether every placeholder that `template` actually uses carries a value
-/// that can be one literal topic level.
-///
-/// The outcome must be a refusal (skip the filter), not a rewritten value:
-/// `%c` = `+` would become a single-level wildcard, `%c` = `a/b` would move the
-/// rule into another client's subtree, and a `%u` with no value (`None` or the
-/// empty string) would collapse into the Blank level `user//`, shared by every
-/// username-less client.
-fn placeholder_values_are_literal(template: &str, client_id: &str, username: Option<&str>) -> bool {
-    let cid_ok = !template.contains(PH_C) || is_literal_topic_level(client_id);
-    let un_ok = !template.contains(PH_U) || username.is_some_and(is_literal_topic_level);
-    cid_ok && un_ok
-}
-
 #[async_trait]
 impl Handler for AclHandler {
     async fn hook(&self, param: &Parameter, acc: Option<HookResult>) -> ReturnType {
@@ -171,20 +156,17 @@ impl Handler for AclHandler {
                             }
                         }
 
+                        // `eq_placeholders` are matched in `Topics::is_match`
+                        // against the requesting client on each check, so
+                        // nothing is expanded or stored here — an unusable
+                        // value only needs its warning.
                         for eq_ph_t in &rule.topics.eq_placeholders {
                             if !placeholder_values_are_literal(eq_ph_t, &client_id, username.as_deref()) {
                                 log::warn!(
                                     "{client_id} acl eq rule skipped, the value is not a single \
                                      literal topic level, topic: {eq_ph_t:?}"
                                 );
-                                continue;
                             }
-                            let mut t = eq_ph_t.replace(PH_C, &client_id);
-                            if let Some(un) = &username {
-                                t = t.replace(PH_U, un);
-                            }
-                            log::info!("eq topic: {t}");
-                            rule.add_topic_to_eqs(t);
                         }
 
                         log::debug!("rule.access: {:?}", rule.access);
@@ -265,7 +247,11 @@ impl Handler for AclHandler {
                     if !hit {
                         continue;
                     }
-                    if !rule.topics.is_match(&topic, topic_filter, &session.id.client_id).await {
+                    if !rule
+                        .topics
+                        .is_match(&topic, topic_filter, &session.id.client_id, session.id.username.as_deref())
+                        .await
+                    {
                         continue;
                     }
                     log::debug!(
@@ -320,7 +306,11 @@ impl Handler for AclHandler {
                     if !hit {
                         continue;
                     }
-                    if !rule.topics.is_match(&topic, topic_str, &session.id.client_id).await {
+                    if !rule
+                        .topics
+                        .is_match(&topic, topic_str, &session.id.client_id, session.id.username.as_deref())
+                        .await
+                    {
                         continue;
                     }
                     log::debug!(

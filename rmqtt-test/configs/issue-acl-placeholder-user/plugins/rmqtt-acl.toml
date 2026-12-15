@@ -32,5 +32,10 @@ rules = [
     ## (which need to reach the substitution) can actually CONNECT.
     ["allow", "all", "pubsub", ["multi/%c/%u/#"]],
     ["allow", "all", "pubsub", ["dup/%c/%c/#"]],
+    ## The `eq` face of `%u` (follow-up report 2026-12-13, rmqtt/rmqtt#572): an
+    ## exact rule is expanded per client but stored per rule, so the string one
+    ## user produced authorizes every other user. Additive — `ueq/` is a prefix
+    ## no other rule covers.
+    ["allow", "all", "pubsub", [{ eq = "ueq/%u" }]],
     ["deny", "all"]
 ]

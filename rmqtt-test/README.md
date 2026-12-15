@@ -272,7 +272,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (162 cases) — MQTT 3.1.1
+### `functional_v311` (165 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -365,10 +365,11 @@ and boundary scenarios:
 > to PASS once the Topic Alias Maximum the Server advertises started being
 > enforced.
 
-> **Security reproductions (external report, 2026-12-04).** Thirty-six cases —
-> thirty in `functional_v311`, five in `functional_v5`, and one in `chaos`
-> (the cross-node case, which owns its two broadcast nodes) — pin the two findings:
-> `security_acl_placeholder_*` (24) shows that a `%c` / `%u` value that is a
+> **Security reproductions (external reports, 2026-12-04 and 2026-12-13).**
+> Thirty-nine cases — thirty-three in `functional_v311`, five in
+> `functional_v5`, and one in `chaos` (the cross-node case, which owns its two
+> broadcast nodes) — pin the findings.
+> `security_acl_placeholder_*` (27) shows that a `%c` / `%u` value that is a
 > wildcard level (`+`, a `#` in the last level, a `/`-separated segment that is
 > `+`), that contains `/`, that contains `+`/`#` inside a level (`a+b`), or that
 > is absent or empty, widens or collapses the per-device rule onto another
@@ -378,11 +379,21 @@ and boundary scenarios:
 > `rmqtt-auth-http` rule set), through an automatic subscription
 > (`${clientid}` in `rmqtt-auto-subscription`), and through a topic rewrite
 > (`${clientid}` / `${username}` in `rmqtt-topic-rewrite`'s `dest_topic`, where
-> the spliced value would become the rewritten filter/topic itself). **All
-> twenty-four are fixed and pass**: the substitution is refused unless the value is one literal topic
+> the spliced value would become the rewritten filter/topic itself). The
+> follow-up report (2026-12-13, `rmqtt/rmqtt#572`) added three cases for the
+> *scoping* of the `eq` form: an `eq` rule with `%c` / `%u` is expanded per
+> client but was stored in the rule's shared exact-match set, so one client
+> inherited another client's expanded exact topic — subscribe and publish — and
+> the entry outlived the producer's disconnect
+> (`security_acl_placeholder_eq_cross_client_v311`,
+> `_eq_disconnect_residue_v311`, `_eq_username_v311`, the first also keeping a
+> static `eq` entry as a control that the fix does not narrow it). **All
+> twenty-seven are fixed and pass**: the substitution is refused unless the value is one literal topic
 > level, so the rule matches nothing (or the entry is skipped) and the trailing
 > `deny` decides — an error would drop the whole rule array and leave no
-> `AuthInfo`. `security_session_takeover_*` (12: four reproductions — offline on
+> `AuthInfo` — and an `eq` entry with a placeholder is expanded for the requesting
+> client on the spot instead of being stored, so it authorizes only the client
+> that produced it. `security_session_takeover_*` (12: four reproductions — offline on
 > both protocol versions, **online**, and "resume after a refusal" — plus the
 > `clean_session = 1` boundary lock on both versions, two
 > `*_same_user_control_*` controls, an anonymous↔named pair, a
