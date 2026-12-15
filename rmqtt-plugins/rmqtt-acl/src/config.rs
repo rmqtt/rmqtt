@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{self, Value};
 use tokio::sync::RwLock;
 
+use rmqtt::topic::is_literal_topic_level;
 use rmqtt::trie::{VecToString, VecToTopic};
 use rmqtt::{
     hook::Priority,
@@ -189,12 +190,6 @@ impl Rule {
             self.topics.tree.write().await.remove(&topic, &clientid);
         }
         Ok(())
-    }
-
-    /// Adds a topic string to the exact-match set.
-    #[inline]
-    pub fn add_topic_to_eqs(&self, topic: String) {
-        self.topics.eqs.insert(topic);
     }
 
     /// Checks whether all user conditions in this rule are satisfied by the
@@ -391,23 +386,87 @@ pub enum Control {
 #[derive(Debug, Clone)]
 pub struct Topics {
     pub all: bool,
+    /// Static exact topics apply to every client.
     pub eqs: Arc<DashSet<String>>,
+    /// Exact rules that carry `%c` / `%u`. Expanded for the requesting client
+    /// at authorization time; nothing is stored per connection.
     pub eq_placeholders: Vec<String>,
     //"sensor/%u/ctrl", "sensor/%c/ctrl"
     pub tree: Arc<RwLock<TopicTree<Option<ClientId>>>>,
     pub placeholders: Vec<String>, //"sensor/%u/ctrl", "sensor/%c/ctrl"
 }
 
+/// Whether every placeholder that `template` actually uses carries a value
+/// that can be one literal topic level.
+///
+/// The outcome must be a refusal (skip the filter), not a rewritten value:
+/// `%c` = `+` would become a single-level wildcard, `%c` = `a/b` would move the
+/// rule into another client's subtree, and a `%u` with no value (`None` or the
+/// empty string) would collapse into the Blank level `user//`, shared by every
+/// username-less client.
+pub(crate) fn placeholder_values_are_literal(
+    template: &str,
+    client_id: &str,
+    username: Option<&str>,
+) -> bool {
+    let cid_ok = !template.contains(PH_C) || is_literal_topic_level(client_id);
+    let un_ok = !template.contains(PH_U) || username.is_some_and(is_literal_topic_level);
+    cid_ok && un_ok
+}
+
+/// Whether `topic` is exactly what `template` produces for this identity,
+/// without allocating. The caller must have checked
+/// [`placeholder_values_are_literal`] first.
+fn eq_placeholder_matches(template: &str, client_id: &str, username: Option<&str>, topic: &str) -> bool {
+    let mut rest = template;
+    let mut t = topic;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(PH_C) {
+            let Some(rest_t) = t.strip_prefix(client_id) else { return false };
+            rest = after;
+            t = rest_t;
+        } else if let Some(after) = rest.strip_prefix(PH_U) {
+            let Some(un) = username else { return false };
+            let Some(rest_t) = t.strip_prefix(un) else { return false };
+            rest = after;
+            t = rest_t;
+        } else {
+            let ch = rest.chars().next().expect("rest is non-empty");
+            let n = ch.len_utf8();
+            if !t.starts_with(&rest[..n]) {
+                return false;
+            }
+            rest = &rest[n..];
+            t = &t[n..];
+        }
+    }
+    t.is_empty()
+}
+
 impl Topics {
     /// Checks whether the given `topic_filter` string matches any topic in
-    /// this rule, optionally scoped to a specific `client_id`.
-    pub async fn is_match(&self, topic_filter: &Topic, topic_filter_str: &str, client_id: &str) -> bool {
+    /// this rule for the requesting client (`client_id`, `username`).
+    pub async fn is_match(
+        &self,
+        topic_filter: &Topic,
+        topic_filter_str: &str,
+        client_id: &str,
+        username: Option<&str>,
+    ) -> bool {
         if self.all {
             return true;
         }
 
         if self.eqs.contains(topic_filter_str) {
             return true;
+        }
+
+        for template in &self.eq_placeholders {
+            if placeholder_values_are_literal(template, client_id, username)
+                && eq_placeholder_matches(template, client_id, username, topic_filter_str)
+            {
+                return true;
+            }
         }
 
         {

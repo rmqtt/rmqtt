@@ -761,6 +761,9 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(AclPlaceholderUsernameHashV311Test);
     suite.add(AclPlaceholderUsernameAbsentV311Test);
     suite.add(AclPlaceholderEqClientIdPlusV311Test);
+    suite.add(AclPlaceholderEqCrossClientV311Test);
+    suite.add(AclPlaceholderEqDisconnectResidueV311Test);
+    suite.add(AclPlaceholderEqUsernameV311Test);
     suite.add(AclPlaceholderCoreAclV311Test);
     suite.add(AclPlaceholderPublishDeniedV311Test);
     suite.add(AclPlaceholderAutosubSkippedV311Test);

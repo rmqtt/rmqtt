@@ -27,6 +27,21 @@
 //! verbatim, `allow_anonymous = false`, two named accounts) on MQTT 1914, and
 //! `configs/issue-acl-placeholder-user` (an `ipaddr` Connect rule so a
 //! client-chosen username can reach a `%u` rule) on MQTT 1917.
+//!
+//! Follow-up report (2026-12-13, [rmqtt/rmqtt#572]): the `eq` form is expanded
+//! per client but the result is stored in the **rule**'s exact-match set, so
+//! the string one client produced authorizes every client, and the entry
+//! outlives the client that produced it. Three cases, again against the safe
+//! expectation:
+//!
+//! * `security_acl_placeholder_eq_cross_client_v311` — `bob` must neither
+//!   subscribe to nor publish on `alice`'s expanded exact topic, while a
+//!   static `eq` entry (no placeholder) keeps applying to every client.
+//! * `security_acl_placeholder_eq_disconnect_residue_v311` — the grant must
+//!   not survive the producer's disconnect.
+//! * `security_acl_placeholder_eq_username_v311` — the same through `%u`.
+//!
+//! [rmqtt/rmqtt#572]: https://github.com/rmqtt/rmqtt/issues/572
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -1295,6 +1310,220 @@ impl TestCase for AclPlaceholderDollarClientIdV311Test {
             }
             if cross != Outcome::Refused {
                 bail!("client id `alicedev` was granted `dev/$SYS/#` ({cross:?}); the namespaces must stay separate");
+            }
+            Ok(())
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(40)
+    }
+}
+
+/// 18) `{ eq = "eqdev/%c" }` is expanded per client but stored per **rule**, so
+///     the string alice's connection produced authorizes bob too: he may
+///     subscribe to and publish on `eqdev/eqc-alice` (rmqtt/rmqtt#572). A
+///     static `eq` entry carries no placeholder and must stay global — that is
+///     the control against over-narrowing the fix.
+pub struct AclPlaceholderEqCrossClientV311Test;
+
+impl TestCase for AclPlaceholderEqCrossClientV311Test {
+    fn name(&self) -> &str {
+        "security_acl_placeholder_eq_cross_client_v311"
+    }
+
+    fn broker_config(&self) -> Option<PathBuf> {
+        placeholder_config()
+    }
+
+    fn broker_addr(&self) -> Option<&'static str> {
+        Some(PLACEHOLDER_ADDR)
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let timeout = ctx.config.connect_timeout;
+        run(self.name(), SUITE_V311, async move {
+            // Alice's connection expands the rule to `eqdev/eqc-alice`.
+            let mut alice =
+                connect_v311(PLACEHOLDER_ADDR, "eqc-alice", ALICE_USER, Some(ALICE_PASS), true, timeout)
+                    .await?;
+            let own = v311_outcome(&alice.subscribe("eqdev/eqc-alice", QoS::AtLeastOnce).await?)?;
+            if own != Outcome::Granted {
+                bail!("control: alice was refused her own `eqdev/eqc-alice` ({own:?})");
+            }
+
+            let mut bob =
+                connect_v311(PLACEHOLDER_ADDR, "eqc-bob", BOB_USER, Some(BOB_PASS), true, timeout).await?;
+
+            // Control: `shared/static` has no placeholder, so it must keep
+            // matching every client once the expansion is scoped.
+            let shared = v311_outcome(&bob.subscribe("shared/static", QoS::AtLeastOnce).await?)?;
+            if shared != Outcome::Granted {
+                bail!(
+                    "control: bob was refused the static `eq` entry `shared/static` ({shared:?}); \
+                     a rule without a placeholder must stay global"
+                );
+            }
+
+            // The reported defect: bob asks for the exact string alice's
+            // connection produced.
+            let cross = v311_outcome(&bob.subscribe("eqdev/eqc-alice", QoS::AtLeastOnce).await?)?;
+
+            // Write half. `disconnect_if_pub_rejected = true`, so a refusal
+            // also drops the connection and the publish itself fails.
+            let pub_res = tokio::time::timeout(
+                Duration::from_secs(3),
+                bob.publish("eqdev/eqc-alice", b"from-bob", QoS::AtLeastOnce, false),
+            )
+            .await;
+            let accepted = matches!(pub_res, Ok(Ok(())));
+
+            let _ = bob.disconnect().await;
+            let _ = alice.disconnect().await;
+
+            if cross == Outcome::Granted || accepted {
+                bail!(
+                    "`eqdev/eqc-alice` was expanded for alice but grants bob: subscribe {cross:?}, \
+                     publish accepted={accepted}; an expanded `eq` entry must be scoped to the \
+                     client that produced it"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(40)
+    }
+}
+
+/// 19) The expanded entry is never removed — `ClientDisconnected` clears the
+///     wildcard tree only — so after alice leaves, a client that never
+///     connected still inherits her exact grant (rmqtt/rmqtt#572, the
+///     reporter's step 6).
+pub struct AclPlaceholderEqDisconnectResidueV311Test;
+
+impl TestCase for AclPlaceholderEqDisconnectResidueV311Test {
+    fn name(&self) -> &str {
+        "security_acl_placeholder_eq_disconnect_residue_v311"
+    }
+
+    fn broker_config(&self) -> Option<PathBuf> {
+        placeholder_config()
+    }
+
+    fn broker_addr(&self) -> Option<&'static str> {
+        Some(PLACEHOLDER_ADDR)
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let timeout = ctx.config.connect_timeout;
+        run(self.name(), SUITE_V311, async move {
+            let mut alice =
+                connect_v311(PLACEHOLDER_ADDR, "eqr-alice", ALICE_USER, Some(ALICE_PASS), true, timeout)
+                    .await?;
+            let own = v311_outcome(&alice.subscribe("eqdev/eqr-alice", QoS::AtLeastOnce).await?)?;
+            if own != Outcome::Granted {
+                bail!("control: alice was refused her own `eqdev/eqr-alice` ({own:?})");
+            }
+            // Retained, so a subscriber that is wrongly granted the topic also
+            // receives evidence of it without a live publisher.
+            alice.publish("eqdev/eqr-alice", b"alice-residue", QoS::AtLeastOnce, true).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let _ = alice.disconnect().await;
+            // Let the `ClientDisconnected` hook run its cleanup.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // Carol never connected before: bob's account, so the Connect rule
+            // matches, but a client id the rule never expanded.
+            let mut carol =
+                connect_v311(PLACEHOLDER_ADDR, "eqr-carol", BOB_USER, Some(BOB_PASS), true, timeout).await?;
+            let residue = v311_outcome(&carol.subscribe("eqdev/eqr-alice", QoS::AtLeastOnce).await?)?;
+            let leaked = if residue == Outcome::Granted {
+                carol
+                    .recv_message_timeout(Duration::from_secs(2))
+                    .await
+                    .map(|m| (m.topic.to_string(), String::from_utf8_lossy(&m.payload).to_string()))
+            } else {
+                None
+            };
+
+            let pub_res = tokio::time::timeout(
+                Duration::from_secs(3),
+                carol.publish("eqdev/eqr-alice", b"carol-write", QoS::AtLeastOnce, false),
+            )
+            .await;
+            let accepted = matches!(pub_res, Ok(Ok(())));
+
+            let _ = carol.disconnect().await;
+
+            if residue == Outcome::Granted || leaked.is_some() || accepted {
+                bail!(
+                    "after alice disconnected, `eqdev/eqr-alice` still grants a new client: \
+                     subscribe {residue:?}, received {leaked:?}, publish accepted={accepted}; the \
+                     expanded `eq` entry must be removed with the client that produced it"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(40)
+    }
+}
+
+/// 20) The same defect through `%u`: `{ eq = "ueq/%u" }` is expanded per user
+///     but stored per rule, so `equser-bob` may read `equser-alice`'s exact
+///     topic (rmqtt/rmqtt#572).
+pub struct AclPlaceholderEqUsernameV311Test;
+
+impl TestCase for AclPlaceholderEqUsernameV311Test {
+    fn name(&self) -> &str {
+        "security_acl_placeholder_eq_username_v311"
+    }
+
+    fn broker_config(&self) -> Option<PathBuf> {
+        placeholder_user_config()
+    }
+
+    fn broker_addr(&self) -> Option<&'static str> {
+        Some(PLACEHOLDER_USER_ADDR)
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let timeout = ctx.config.connect_timeout;
+        run(self.name(), SUITE_V311, async move {
+            let mut alice =
+                connect_v311(PLACEHOLDER_USER_ADDR, "ueq-a", "equser-alice", None, true, timeout).await?;
+            let own = v311_outcome(&alice.subscribe("ueq/equser-alice", QoS::AtLeastOnce).await?)?;
+            if own != Outcome::Granted {
+                bail!("control: alice was refused her own `ueq/equser-alice` ({own:?})");
+            }
+
+            let mut bob =
+                connect_v311(PLACEHOLDER_USER_ADDR, "ueq-b", "equser-bob", None, true, timeout).await?;
+            let cross = v311_outcome(&bob.subscribe("ueq/equser-alice", QoS::AtLeastOnce).await?)?;
+
+            // bob never publishes here, so anything he receives is alice's.
+            let leaked = if cross == Outcome::Granted {
+                alice.publish("ueq/equser-alice", b"alice-user-secret", QoS::AtLeastOnce, false).await?;
+                bob.recv_message_timeout(Duration::from_secs(2))
+                    .await
+                    .map(|m| (m.topic.to_string(), String::from_utf8_lossy(&m.payload).to_string()))
+            } else {
+                None
+            };
+
+            let _ = bob.disconnect().await;
+            let _ = alice.disconnect().await;
+
+            if cross == Outcome::Granted || leaked.is_some() {
+                bail!(
+                    "username `equser-bob` was granted `ueq/equser-alice` ({cross:?}) and received \
+                     {leaked:?}; an expanded `eq` entry must be scoped to the user that produced it"
+                );
             }
             Ok(())
         })
