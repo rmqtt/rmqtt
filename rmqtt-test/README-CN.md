@@ -196,6 +196,8 @@ configs/
                              # `x/${clientid}/y`、`uraw/#` → `u/${username}/y`，
                              # 以及占位符置末的 `wraw/#` → `w/${clientid}`、
                              # `hraw/#` → `h/${username}`（1923 / 5423）
+  issue-acl-wildcard-escalation/ # 2026-12-15 安全报告：`news/+` 规则不得放行
+                             # `news/#` 订阅请求（1942 / 5442）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -245,7 +247,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（165 个用例）— MQTT 3.1.1
+### functional_v311（169 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -332,7 +334,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `topic_alias_v5_over_max` 也在服务端开始执行自己广播出去的 Topic Alias Maximum
 > 之后转绿。
 
-> **安全报告复现用例（外部报告，2026-12-04 与 2026-12-13）。** 共 39 个：`functional_v311` 33 个、
+> **安全报告复现用例（外部报告，2026-12-04、2026-12-13 与 2026-12-15）。** 共 43 个：`functional_v311` 37 个、
 > `functional_v5` 5 个、`chaos` 1 个（跨节点那条，自己起两个广播节点），钉住报告结论：`security_acl_placeholder_*`（27 个）证明
 > `%c`/`%u` 的值若恰好是通配级（`+`，末级的 `#`，或 `/` 分段后某段为 `+`）、含 `/`、
 > 级内混有 `+`/`#`（`a+b`）、或缺值/空串，会把"每设备一条"的规则放大/折叠到别人的子树 ——
@@ -348,6 +350,11 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > 任何主题 / 该条自动订阅被跳过），由后面的 `deny` 兜底决定（返回错误反而会让整批规则被
 > 丢弃、`AuthInfo` 为空）；带占位符的 `eq` 条目改为在授权检查时
 > 按请求方即时展开比对、不落存储，只对产生它的客户端生效。
+> 新报告（2026-12-15）补了四个订阅通配符升权用例：规则 `news/+` 不得放行请求
+> `news/#`（以及 `+` 对 `#`、`news/+/+` 对 `news/+/#`），规则 `news/#` 仍须允许更窄的
+> `news/+`、拒绝 `other/#`（`security_acl_subscribe_filter_*_v311`）。**这四个也已修复并通过**：
+> 订阅 ACL 改为判断请求 filter 是否被规则 filter 覆盖（`TopicTree::covers_filter`），
+> 发布 ACL、`eq` 精确条目与占位符展开不变。
 > `security_session_takeover_*`（12 个：4 个复现 —— 两个协议的离线接管、在线接管、拒绝后重连
 > —— 加两个协议的 `clean_session = 1` 边界锁、2 个 `*_same_user_control_*` 正向对照、
 > 匿名↔具名一对、密码轮换锁、**重启后由 `rebuild_offline_sessions` 从 sled 重建的会话**，
@@ -362,7 +369,8 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `configs/issue-session-takeover/`（1916）、
 > `configs/issue-acl-autosub/`（1919）、
 > `configs/issue-session-takeover-anon/`（1920）与
-> `configs/issue-session-takeover-rotate/`（1921）。
+> `configs/issue-session-takeover-rotate/`（1921），以及
+> `configs/issue-acl-wildcard-escalation/`（1942）。
 
 > **issue #513 相关的四个用例刻意不标 expected-fail（🐞）。** 它们各自断言规范要求
 > 的行为：保留消息的 `Message Expiry Interval` 必须扣除其在保留存储中的停留时间

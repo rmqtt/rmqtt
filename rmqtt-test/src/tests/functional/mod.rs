@@ -73,6 +73,7 @@ pub mod retain_v3;
 pub mod retain_v311;
 pub mod retain_v5;
 pub mod security_acl_placeholder;
+pub mod security_acl_subscribe_filter;
 pub mod security_session_takeover;
 pub mod security_session_takeover_cluster;
 pub mod security_session_takeover_storage;

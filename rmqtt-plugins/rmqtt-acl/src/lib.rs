@@ -156,10 +156,10 @@ impl Handler for AclHandler {
                             }
                         }
 
-                        // `eq_placeholders` are matched in `Topics::is_match`
-                        // against the requesting client on each check, so
-                        // nothing is expanded or stored here — an unusable
-                        // value only needs its warning.
+                        // `eq_placeholders` are matched in `Topics::covers_filter`
+                        // / `Topics::is_match` against the requesting client on
+                        // each check, so nothing is expanded or stored here — an
+                        // unusable value only needs its warning.
                         for eq_ph_t in &rule.topics.eq_placeholders {
                             if !placeholder_values_are_literal(eq_ph_t, &client_id, username.as_deref()) {
                                 log::warn!(
@@ -249,13 +249,18 @@ impl Handler for AclHandler {
                     }
                     if !rule
                         .topics
-                        .is_match(&topic, topic_filter, &session.id.client_id, session.id.username.as_deref())
+                        .covers_filter(
+                            &topic,
+                            topic_filter,
+                            &session.id.client_id,
+                            session.id.username.as_deref(),
+                        )
                         .await
                     {
                         continue;
                     }
                     log::debug!(
-                        "{:?} ClientSubscribeCheckAcl, {}, is_match ok: topic_filter: {}",
+                        "{:?} ClientSubscribeCheckAcl, {}, covers ok: topic_filter: {}",
                         session.id,
                         idx,
                         topic_filter

@@ -489,6 +489,43 @@ impl Topics {
         }
         false
     }
+
+    /// Checks whether a rule topic filter covers the requested SUBSCRIBE
+    /// filter: every topic name matched by `topic_filter` must also be matched
+    /// by a filter in this rule.
+    ///
+    /// Unlike [`Topics::is_match`], which treats its argument as a concrete
+    /// topic name for PUBLISH checks, a SUBSCRIBE filter may itself contain
+    /// wildcards, so a rule ending in `+` must not cover a requested `#`.
+    pub async fn covers_filter(
+        &self,
+        topic_filter: &Topic,
+        topic_filter_str: &str,
+        client_id: &str,
+        username: Option<&str>,
+    ) -> bool {
+        if self.all {
+            return true;
+        }
+
+        if self.eqs.contains(topic_filter_str) {
+            return true;
+        }
+
+        for template in &self.eq_placeholders {
+            if placeholder_values_are_literal(template, client_id, username)
+                && eq_placeholder_matches(template, client_id, username, topic_filter_str)
+            {
+                return true;
+            }
+        }
+
+        let tree = self.tree.read().await;
+        tree.covers_filter(topic_filter, |value| match value {
+            None => true,
+            Some(cid) => cid == client_id,
+        })
+    }
 }
 
 impl std::convert::TryFrom<&serde_json::Value> for Access {

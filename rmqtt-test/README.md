@@ -215,6 +215,8 @@ configs/
                              # `uraw/#` -> `u/${username}/y`, and the
                              # placeholder-last `wraw/#` -> `w/${clientid}`,
                              # `hraw/#` -> `h/${username}` (1923 / 5423)
+  issue-acl-wildcard-escalation/ # 2026-12-15 security report: a `news/+` rule
+                             # must not authorize a `news/#` request (1942 / 5442)
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -272,7 +274,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (165 cases) — MQTT 3.1.1
+### `functional_v311` (169 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -365,8 +367,8 @@ and boundary scenarios:
 > to PASS once the Topic Alias Maximum the Server advertises started being
 > enforced.
 
-> **Security reproductions (external reports, 2026-12-04 and 2026-12-13).**
-> Thirty-nine cases — thirty-three in `functional_v311`, five in
+> **Security reproductions (external reports, 2026-12-04, 2026-12-13 and 2026-12-15).**
+> Forty-three cases — thirty-seven in `functional_v311`, five in
 > `functional_v5`, and one in `chaos` (the cross-node case, which owns its two
 > broadcast nodes) — pin the findings.
 > `security_acl_placeholder_*` (27) shows that a `%c` / `%u` value that is a
@@ -393,7 +395,15 @@ and boundary scenarios:
 > `deny` decides — an error would drop the whole rule array and leave no
 > `AuthInfo` — and an `eq` entry with a placeholder is expanded for the requesting
 > client on the spot instead of being stored, so it authorizes only the client
-> that produced it. `security_session_takeover_*` (12: four reproductions — offline on
+> that produced it. The 2026-12-15 report added four subscribe-filter
+> wildcard-escalation cases: a rule of `news/+` must not authorize a `news/#`
+> request (nor `+` authorize `#`, nor `news/+/+` authorize `news/+/#`), while
+> `news/#` keeps allowing the narrower `news/+` and refusing `other/#`
+> (`security_acl_subscribe_filter_*_v311`). **Those four are fixed and pass
+> too**: the subscribe ACL now checks whether the requested filter is covered by
+> a rule filter (`TopicTree::covers_filter`); publish ACL matching, exact `eq`
+> entries and placeholder expansion are unchanged.
+> `security_session_takeover_*` (12: four reproductions — offline on
 > both protocol versions, **online**, and "resume after a refusal" — plus the
 > `clean_session = 1` boundary lock on both versions, two
 > `*_same_user_control_*` controls, an anonymous↔named pair, a
@@ -413,8 +423,9 @@ and boundary scenarios:
 > `configs/issue-acl-core-placeholder/` (1918 + mock auth on 19018),
 > `configs/issue-session-takeover/` (1916),
 > `configs/issue-acl-autosub/` (1919),
-> `configs/issue-session-takeover-anon/` (1920) and
-> `configs/issue-session-takeover-rotate/` (1921).
+> `configs/issue-session-takeover-anon/` (1920),
+> `configs/issue-session-takeover-rotate/` (1921) and
+> `configs/issue-acl-wildcard-escalation/` (1942).
 
 > **Four issue #513-related cases are deliberately NOT marked expected-fail
 > (🐞).** Each asserts spec-required behaviour: a retained message's `Message
