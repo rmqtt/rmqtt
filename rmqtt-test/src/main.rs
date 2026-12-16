@@ -517,6 +517,7 @@ fn build_functional_v311_suite() -> TestSuite {
     // and cross-username session takeover. Own fixtures under
     // `configs/issue-acl-placeholder*` / `configs/issue-session-takeover`.
     use tests::functional::security_acl_placeholder::*;
+    use tests::functional::security_acl_subscribe_filter::*;
     use tests::functional::security_session_takeover::*;
     use tests::functional::security_session_takeover_storage::*;
     use tests::functional::security_topic_rewrite::*;
@@ -771,6 +772,10 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(AclPlaceholderSpecialMixedV311Test);
     suite.add(AclPlaceholderMultiPlaceholderV311Test);
     suite.add(AclPlaceholderDollarClientIdV311Test);
+    suite.add(AclSubscribeFilterPlusGrantsHashV311Test);
+    suite.add(AclSubscribeFilterPlusRuleGrantsHashV311Test);
+    suite.add(AclSubscribeFilterDeepPlusGrantsHashV311Test);
+    suite.add(AclSubscribeFilterHashRuleAllowsPlusV311Test);
     suite.add(SessionTakeoverUsernameMismatchV311Test);
     suite.add(SessionTakeoverSameUserControlV311Test);
     suite.add(SessionTakeoverCleanStartAllowedV311Test);

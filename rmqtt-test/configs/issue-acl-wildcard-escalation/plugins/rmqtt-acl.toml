@@ -1,0 +1,25 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — external security report 2026-12-15
+## (`rmqtt-test/src/tests/functional/security_acl_subscribe_filter.rs`)
+##--------------------------------------------------------------------
+## The reporter's rule set verbatim: `sub` may subscribe `news/+` only.
+## `news/#` covers every depth under `news/`, so it must be refused just
+## like the direct `news/desk/private/memo` request.
+##
+## The extra `plus` / `deep` / `reader` accounts cover the regression matrix:
+## `+` must not cover `#`, `news/+/+` must not cover `news/+/#`, and a rule
+## written with `#` must keep allowing the narrower `+` filter.
+
+rules = [
+    ["allow", { user = "pub", password = "Pub-pass-2026" }, "connect"],
+    ["allow", { user = "sub", password = "Sub-pass-2026" }, "connect"],
+    ["allow", { user = "plus", password = "Plus-7k2m-2026" }, "connect"],
+    ["allow", { user = "deep", password = "Deep-3n8p-2026" }, "connect"],
+    ["allow", { user = "reader", password = "Read-5q9w-2026" }, "connect"],
+    ["allow", { user = "pub" }, "publish", ["news/#"]],
+    ["allow", { user = "sub" }, "subscribe", ["news/+"]],
+    ["allow", { user = "plus" }, "subscribe", ["+"]],
+    ["allow", { user = "deep" }, "subscribe", ["news/+/+"]],
+    ["allow", { user = "reader" }, "subscribe", ["news/#"]],
+    ["deny", "all"]
+]

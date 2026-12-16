@@ -158,6 +158,26 @@ where
         Matcher { node: self, path: topic.levels() }
     }
 
+    /// Returns `true` if a stored filter covers `filter`, i.e. every topic name
+    /// matched by `filter` is also matched by one of the stored filters for
+    /// which `accept` returns `true`.
+    ///
+    /// This is the filter-containment counterpart of [`Node::matches`], which
+    /// answers "does a stored filter match this concrete topic name?". It uses
+    /// the same wildcard and root-`$` isolation semantics as the router trie:
+    /// `#` covers zero or more remaining levels, `+` covers exactly one level,
+    /// and a root wildcard never covers a `$`-prefixed first level.
+    #[inline]
+    pub fn covers_filter<F>(&self, filter: &Topic, accept: F) -> bool
+    where
+        F: Fn(&V) -> bool,
+    {
+        if filter.levels().is_empty() {
+            return false;
+        }
+        covers_filter_impl(self, filter.levels(), 0, &accept)
+    }
+
     #[inline]
     pub fn values_size(&self) -> usize {
         let len: usize = self.branches.values().map(|n| n.values_size()).sum();
@@ -203,6 +223,66 @@ where
             n._list(out, l, top - 1, depth + 1);
         }
     }
+}
+
+fn covers_filter_impl<V, F>(node: &Node<V>, levels: &[Level], depth: usize, accept: &F) -> bool
+where
+    V: Ord,
+    F: Fn(&V) -> bool,
+{
+    if levels.is_empty() {
+        // A stored filter ending here covers a request ending here; a stored
+        // `prefix/#` also covers the parent topic `prefix` itself.
+        return node.values.iter().any(accept)
+            || node.branches.get(&Level::MultiWildcard).is_some_and(|n| n.values.iter().any(accept));
+    }
+
+    let first = &levels[0];
+    let root_meta = depth == 0 && matches!(first, Level::Metadata(_));
+
+    // `prefix/#` covers every remaining suffix, including zero extra levels.
+    // At the root a wildcard never matches a `$`-prefixed topic name.
+    if !root_meta {
+        if let Some(n) = node.branches.get(&Level::MultiWildcard) {
+            if n.values.iter().any(accept) {
+                return true;
+            }
+        }
+    }
+
+    // Root `+/#` and `#` cover the same non-`$` topic names: a topic name has
+    // at least one level for `+` to consume and `#` matches the rest.
+    if depth == 0 && levels.len() == 1 && matches!(first, Level::MultiWildcard) {
+        if let Some(single) = node.branches.get(&Level::SingleWildcard) {
+            if let Some(multi) = single.branches.get(&Level::MultiWildcard) {
+                if multi.values.iter().any(accept) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // `prefix/+` covers exactly one requested level; it cannot cover a
+    // requested `#` (arbitrary depth) or, at the root, a `$`-prefixed level.
+    if !matches!(first, Level::MultiWildcard) && !root_meta {
+        if let Some(n) = node.branches.get(&Level::SingleWildcard) {
+            if covers_filter_impl(n, &levels[1..], depth + 1, accept) {
+                return true;
+            }
+        }
+    }
+
+    // Concrete rule levels match only the identical concrete requested level:
+    // a `+`/`#` request spans more names than a literal allows.
+    if !matches!(first, Level::SingleWildcard | Level::MultiWildcard) {
+        if let Some(n) = node.branches.get(first) {
+            if covers_filter_impl(n, &levels[1..], depth + 1, accept) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 impl<V> Debug for Node<V>
@@ -659,5 +739,74 @@ mod tests {
         assert_eq!(matched_values(&topics, "homie/dev$/sta$te"), vec![1, 2, 3, 5]);
         // At the root the name is reserved whatever the `$` is attached to.
         assert_eq!(matched_values(&topics, "$dev/state"), vec![6]);
+    }
+
+    fn covers(rules: &[&str], requested: &str) -> bool {
+        let mut topics: TopicTree<()> = TopicTree::default();
+        for rule in rules {
+            topics.insert(&Topic::from_str(rule).unwrap(), ());
+        }
+        topics.covers_filter(&Topic::from_str(requested).unwrap(), |_| true)
+    }
+
+    /// Subscription ACL containment: `requested` must be a subset of `rule`.
+    /// In particular a rule ending in `+` must not cover a requested `#`.
+    #[test]
+    fn covers_filter_checks_subscription_filter_containment() {
+        // Reported escalation: `news/+` must not cover `news/#`.
+        assert!(!covers(&["news/+"], "news/#"));
+        assert!(!covers(&["+"], "#"));
+        assert!(!covers(&["news/+/+"], "news/+/#"));
+        assert!(!covers(&["news/+/#"], "news/#"));
+        assert!(!covers(&["news/+"], "news/+/x"));
+        assert!(!covers(&["news/a"], "news/+"));
+        assert!(!covers(&["news/a"], "news/a/b"));
+        assert!(!covers(&["news/#"], "#"));
+        assert!(!covers(&["news/#"], "other/#"));
+        assert!(!covers(&["#"], "$SYS/#"));
+        assert!(!covers(&["$SYS/#"], "#"));
+        assert!(!covers(&["$SYS/+"], "$SYS/#"));
+        assert!(!covers(&["+/x"], "$SYS/x"));
+
+        // Legitimate narrower subscriptions stay covered.
+        assert!(covers(&["news/+"], "news/+"));
+        assert!(covers(&["news/+"], "news/headline"));
+        assert!(covers(&["news/+"], "news/"));
+        assert!(covers(&["news/#"], "news/#"));
+        assert!(covers(&["news/#"], "news/+"));
+        assert!(covers(&["news/#"], "news/a/b"));
+        assert!(covers(&["news/#"], "news"));
+        assert!(covers(&["news/+/#"], "news/a/#"));
+        assert!(covers(&["#"], "#"));
+        assert!(covers(&["#"], "news/#"));
+        assert!(covers(&["#"], "+/#"));
+        assert!(covers(&["+/#"], "#"));
+        assert!(covers(&["$SYS/#"], "$SYS/#"));
+        assert!(covers(&["$SYS/#"], "$SYS/+"));
+        assert!(covers(&["$SYS/#"], "$SYS"));
+        assert!(covers(&["news/+"], "news/$x"));
+        assert!(covers(&["a/#"], "a/"));
+        assert!(covers(&["+/+"], "/"));
+
+        // A rule list is a union: any stored filter that covers is enough.
+        assert!(covers(&["other/#", "news/#"], "news/+"));
+        assert!(!covers(&["other/#", "news/+"], "news/#"));
+    }
+
+    #[test]
+    fn covers_filter_respects_value_predicate_and_empty_filter() {
+        let mut topics: TopicTree<Option<u8>> = TopicTree::default();
+        topics.insert(&Topic::from_str("news/#").unwrap(), None);
+        topics.insert(&Topic::from_str("other/+").unwrap(), Some(1));
+
+        let news = Topic::from_str("news/#").unwrap();
+        let other = Topic::from_str("other/x").unwrap();
+        assert!(topics.covers_filter(&news, |v| v.is_none()));
+        assert!(!topics.covers_filter(&other, |v| v.is_none()));
+        assert!(topics.covers_filter(&other, |v| *v == Some(1)));
+        assert!(!topics.covers_filter(&other, |v| *v == Some(2)));
+
+        let empty = Topic::from(Vec::new());
+        assert!(!topics.covers_filter(&empty, |_| true));
     }
 }
