@@ -275,7 +275,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 
-### functional_v5（143 个用例）— MQTT 5.0
+### functional_v5（146 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -295,7 +295,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 请求/响应与属性 | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | 订阅选项 | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
 | 保留消息 | `retain_v5_store_and_deliver` / `retain_v5_empty_payload_deletes` / `retain_v5_overwrite` / `retain_v5_live_message_not_retained` / `retain_v5_will` |
-| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` |
+| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` / `issue574_pubrec_below_0x80_control_v5` / `issue574_negative_pubrec_no_pubrel_v5` [MQTT-4.3.3-4/9, MQTT-4.4.0-2] / `issue574_negative_pubrec_releases_inflight_v5`（issue #574：PUBREC >= 0x80 即结束交换——不得回 PUBREL 且释放 out_inflight 槽位；0x00 / 0x10 仍须回 PUBREL） |
 | 通配符 | `wildcard_v5_case_sensitive` / `wildcard_v5_leading_slash` |
 | 原因码（MAY 级） | `reason_code_v5_puback_no_matching_subscribers` / `reason_code_v5_unsuback_no_subscription` —— 断言合法原因码（0x00 或 0x10 / 0x11） |
 | 响应/问题信息（info） | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` —— 记录型观察，不计成败 |
@@ -317,7 +317,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 143 个用例：默认配置组运行其中 117 个，其余 26 个因需要不同的
+> functional_v5 共 146 个用例：默认配置组运行其中 120 个，其余 26 个因需要不同的
 > broker 配置，构建时按配置拆分为 14 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
@@ -329,7 +329,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue-acl-placeholder-user`（1）与
 > `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）。
 > 全量 `--suites functional_v5` 的汇总为
-> `Total: 143 | Passed: 132 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 146 | Passed: 135 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > —— 两个裸失败是未修复 issue #585 / #586 的缺陷臂
 > （`issue585_disconnect_sei0_open_tcp_takeover_v5`、
 > `issue586_takeover_will_delay_suppressed_v5`，其控制臂均通过）；15 个占位符复现

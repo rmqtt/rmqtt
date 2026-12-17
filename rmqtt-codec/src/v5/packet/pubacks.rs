@@ -48,6 +48,18 @@ prim_enum! {
 }
 
 impl PublishAckReason {
+    /// Returns `true` when the reason code is less than 0x80: the PUBLISH is
+    /// acknowledged and the QoS exchange continues (`Success` for PUBACK, and
+    /// `PUBREL` after PUBREC for QoS 2) [MQTT-4.3.3-4].
+    ///
+    /// A reason code of 0x80 or greater means the PUBLISH is treated as
+    /// acknowledged and MUST NOT be retransmitted / answered with PUBREL
+    /// [MQTT-4.3.3-9] [MQTT-4.4.0-2].
+    #[inline]
+    pub fn is_success(&self) -> bool {
+        matches!(self, PublishAckReason::Success | PublishAckReason::NoMatchingSubscribers)
+    }
+
     #[inline]
     pub fn should_disconnect(&self) -> bool {
         matches!(
