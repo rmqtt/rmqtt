@@ -247,7 +247,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（169 个用例）— MQTT 3.1.1
+### functional_v311（172 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -257,7 +257,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 保留消息 | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | 遗嘱消息 | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
 | Keep Alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` |
-| 会话 | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` |
+| 会话 | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` / `takeover_cleansession_live_v311` [MQTT-3.1.2-6]（issue #573：存活 CleanSession=1 被 CleanSession=0 接管必须 `session_present = 0`、不继承旧订阅）/ `takeover_cleansession_positive_resumes_v311`（存活 CleanSession=0 仍 `session_present = 1` 并继承订阅）/ `takeover_cleansession_disconnect_control_v311` |
 | 通配符 | `wildcard_plus` / `hash` / `case_sensitive` / `leading_slash` / `hash_not_last` / `overlap` / `empty_levels` |
 | 认证 / $SYS / 共享订阅 | `auth_empty_client_id_fail` / `auth_connect_disconnect_sequence` / `dollar_topics` / `dollar_topics_non_leading_v311` [MQTT-4.7.2-1] / `shared_sub_v311` |
 | 边界 | `max_client_id` / `long_topic` / `empty_payload` / `large_payload` / `special_chars_topic` / `rapid_subscribe` / `remaining_length_max` |
@@ -275,14 +275,14 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 
-### functional_v5（133 个用例）— MQTT 5.0
+### functional_v5（137 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
 | 连接 / CONNACK | `connect_v5` / `connect_v5_reason_codes` / `connect_v5_session_present_fresh` / `connect_v5_wrong_protocol_name` / `connect_v5_unsupported_level` / `connect_v5_reserved_flag` / `connect_v5_second_connect` / `connect_v5_client_id_too_long` / `connect_v5_auth_method_rejected` (0x8C) / `connack_capabilities_v5` / `connack_receive_max_echo_v5` / `connack_assigned_client_id_v5` / `assigned_clientid_v5` / `v5_empty_clientid_cleanstart0_rejected` |
 | 连接反向（🐞 expected-fail） | `connect_v5_will_flag_zero_but_qos_set` / `connect_v5_will_flag_zero_but_retain_set` [MQTT-3.1.2-11/12] —— 已登记 broker 缺陷 |
 | 发布/订阅 | `pubsub_v5_qos0` / `pubsub_v5_qos1` / `pubsub_v5_qos2` / `pubsub_v5_qos1_ordering` / `qos_downgrade_v5_matrix` / `publish_properties_passthrough_v5` |
-| 会话 | `session_expiry_v5` / `session_takeover_v5` / `session_clean_start_v5` / `session_v5_disconnect_expiry_zero` [MQTT-3.14.2-2] / `session_v5_expiry_cleanup` / `session_v5_expiry_update_on_reconnect` |
+| 会话 | `session_expiry_v5` / `session_takeover_v5` / `session_clean_start_v5` / `session_v5_disconnect_expiry_zero` [MQTT-3.14.2-2] / `session_v5_expiry_cleanup` / `session_v5_expiry_update_on_reconnect` / `session_takeover_sei0_live_v5` [MQTT-3.1.4-3 / MQTT-4.1.0-2]（issue #573：显式 SEI=0 的存活会话被 CleanStart=0 接管必须 `session_present = 0` 且不继承订阅）/ `session_takeover_sei_absent_live_v5`（SEI 属性缺省，见 3.1.2.11.2）/ `session_takeover_sei0_disconnect_control_v5` / `session_takeover_sei_positive_resumes_v5`（存活 SEI=60 会话仍 `session_present = 1` 并继承订阅） |
 | 拆除时的服务端 DISCONNECT | `takeover_sends_disconnect_0x8e_v5` [MQTT-3.1.4-3] —— **已修复并转为 PASS**（见下方说明）：v5 DISCONNECT 在 sink 写半端仍然打开时发出，被接管的客户端先收到 Reason Code 0x8E，之后才关闭连接 |
 | 流控 | `flow_control_v5` / `flow_control_v5_inflight_cap_strict` |
 | 流控反向（🐞 expected-fail） | `flow_control_v5_receive_max_violation` [MQTT-4.9.0-1/2] —— 已登记 broker 缺陷（无 DISCONNECT 0x93） |
@@ -317,7 +317,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 133 个用例：默认配置组运行其中 107 个，其余 26 个因需要不同的
+> functional_v5 共 137 个用例：默认配置组运行其中 111 个，其余 26 个因需要不同的
 > broker 配置，构建时按配置拆分为 16 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
@@ -329,7 +329,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue-acl-placeholder-user`（1）与
 > `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）。
 > 全量 `--suites functional_v5` 的汇总为
-> `Total: 133 | Passed: 124 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 137 | Passed: 128 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > —— 已无裸失败：15 个占位符复现与 3 个接管复现全部通过（见下），
 > `topic_alias_v5_over_max` 也在服务端开始执行自己广播出去的 Topic Alias Maximum
 > 之后转绿。

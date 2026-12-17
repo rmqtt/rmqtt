@@ -487,6 +487,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::dollar_topics::*;
     use tests::functional::empty_clientid_cleansession0_v311::*;
     use tests::functional::flapping_v311::*;
+    use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -793,6 +794,12 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(TopicRewriteSubscribeClientIdHashV311Test);
     suite.add(TopicRewriteSubscribeUsernamePlusV311Test);
     suite.add(TopicRewriteSubscribeUsernameHashV311Test);
+    // Issue #573: live CleanSession=1 session taken over with CleanSession=0
+    // must answer session_present=0 and inherit nothing; a live CleanSession=0
+    // session must still be resumed. See issue573_sei0_takeover.rs.
+    suite.add(SessionTakeoverCleanSessionLiveV311Test);
+    suite.add(SessionTakeoverCleanSessionPositiveResumesV311Test);
+    suite.add(SessionTakeoverCleanSessionDisconnectControlV311Test);
     suite
 }
 
@@ -1098,6 +1105,9 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue513_message_lifecycle::*;
     use tests::functional::issue532_connect_ramp_stall::*;
     use tests::functional::issue532_tls_connect_ramp_stall::*;
+    use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue585_disconnect_sei0_takeover::*;
+    use tests::functional::issue586_takeover_will_delay::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -1405,6 +1415,23 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(SessionTakeoverUsernameMismatchV5Test);
     suite.add(SessionTakeoverSameUserControlV5Test);
     suite.add(SessionTakeoverCleanStartAllowedV5Test);
+    // Issue #573: Clean Start=0 takeover of a live Session Expiry
+    // Interval=0 (or absent) connection must answer session_present=0 and
+    // inherit nothing; live SEI=60 sessions must still be resumed.
+    suite.add(SessionTakeoverSei0LiveV5Test);
+    suite.add(SessionTakeoverSeiAbsentLiveV5Test);
+    suite.add(SessionTakeoverSei0DisconnectControlV5Test);
+    suite.add(SessionTakeoverSeiPositiveResumesV5Test);
+    // Issue #585: Clean Start=0 takeover racing a DISCONNECT carrying
+    // Session Expiry Interval=0 (old TCP not yet EOF) must answer
+    // session_present=0 and inherit nothing.
+    suite.add(Issue585DisconnectSei0OpenTcpTakeoverV5Test);
+    suite.add(Issue585DisconnectSei0ClosedTcpControlV5Test);
+    // Issue #586: Clean Start=0 takeover must suppress the old SEI=0
+    // session's Will when its Will Delay Interval > 0.
+    suite.add(Issue586TakeoverWillDelaySuppressedV5Test);
+    suite.add(Issue586TakeoverWillDelayZeroControlV5Test);
+    suite.add(Issue586TakeoverWillDelayCleanStartControlV5Test);
     suite
 }
 

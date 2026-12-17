@@ -2341,6 +2341,25 @@ impl Session {
         Ok(Self(Arc::new(_Session { inner: session_like, id, fitter, auth_info, extra_attrs, scx })))
     }
 
+    /// Whether the state of this session may be resumed by a later connection
+    /// that asks for `Clean Start = 0` (MQTT 5) / `CleanSession = 0` (MQTT 3.1.1).
+    ///
+    /// MQTT 5: only when this connection's `Session Expiry Interval > 0`; with 0
+    /// or absent the session ends when its Network Connection is closed
+    /// [MQTT-3.1.2-11.2]. MQTT 3.1.1: only when its own `CleanSession` is 0; a
+    /// CleanSession=1 session lasts only as long as its connection
+    /// [MQTT-3.1.2-6].
+    #[inline]
+    pub(crate) async fn is_resumable(&self) -> bool {
+        self.connect_info()
+            .await
+            .map(|c| match c.as_ref() {
+                ConnectInfo::V3(_, c) => !c.clean_session,
+                _ => !self.fitter.session_expiry_interval(None).is_zero(),
+            })
+            .unwrap_or(false)
+    }
+
     #[inline]
     pub(crate) async fn to_offline_info(&self) -> Result<OfflineInfo> {
         let id = self.id.clone();
