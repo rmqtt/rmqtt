@@ -123,7 +123,7 @@ Fields via `Deref<Target = ListenerInner>`:
 | `min_keepalive` | `u16` | `0` | Min keepalive (seconds) |
 | `max_keepalive` | `u16` | `65535` | Max keepalive (seconds) |
 | `allow_zero_keepalive` | `bool` | `true` | Allow keepalive=0 |
-| `keepalive_backoff` | `f32` | `0.75` | Keepalive backoff factor |
+| `keepalive_backoff` | `f32` | `0.75` | Keepalive backoff factor; server timeout window = `ceil(keep_alive × backoff × 2)` s (default 1.5×) |
 | `max_inflight` | `NonZeroU16` | `16` | Max inflight messages |
 | `handshake_timeout` | `Duration` | `15s` | MQTT handshake timeout |
 | `max_mqueue_len` | `usize` | `1000` | Max message queue length |

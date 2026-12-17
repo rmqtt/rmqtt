@@ -7,9 +7,9 @@
 //!
 //! NOTE: RMQTT applies the negotiated keep-alive adjustment from
 //! `DefaultFitter::keep_alive()` (`fitter.rs`): the effective timeout window
-//! is `keep_alive * keepalive_backoff * 2.0` (default backoff 0.75 → 1.5x),
-//! and values < 6s are bumped to `keep_alive + 3`. The disconnect wait below
-//! therefore uses a generous margin.
+//! is `keep_alive * keepalive_backoff * 2.0` rounded up to whole seconds
+//! (default backoff 0.75 → 1.5x). The disconnect wait below therefore uses a
+//! generous margin.
 
 use std::time::{Duration, Instant};
 
@@ -124,8 +124,8 @@ impl TestCase for KeepAliveV3TimeoutTest {
         let rt = tokio::runtime::Runtime::new().unwrap();
 
         let result = rt.block_on(async {
-            // keep_alive = 2s → effective window = 2 + 3 = 5s (value < 6 bumped
-            // by +3 in DefaultFitter::keep_alive). Wait 8s to be safe.
+            // keep_alive = 2s → effective window = ceil(2 * 0.75 * 2) = 3s
+            // (DefaultFitter::keep_alive). Wait 8s to be safe.
             let client = crate::mqtt::v3::MqttV3Client::connect_with_options(
                 &ctx.config.broker_addr,
                 "v3-keepalive-timeout",

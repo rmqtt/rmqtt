@@ -346,9 +346,10 @@ impl TestCase for KeepAliveV311PingRespExplicitTest {
 /// keep-alive but still within the grace window, and a PINGREQ sent inside
 /// that window must refresh the connection. [MQTT-3.1.2-24]
 ///
-/// rmqtt adjusts the effective window dynamically (fitter.rs): keep_alive < 6s
-/// gets +3s, so a 1s keep-alive yields a ~4s window. Waiting 1.2s (> 1x, well
-/// inside the window) proves the broker does not cut the connection at 1x.
+/// rmqtt adjusts the effective window dynamically (fitter.rs): with the
+/// default backoff the window is `ceil(1.5 x keep_alive)`, so a 1s keep-alive
+/// yields a 2s window. Waiting 1.2s (> 1x, still inside the window) proves
+/// the broker does not cut the connection at 1x.
 pub struct KeepAliveV311WindowBoundaryTest;
 
 impl TestCase for KeepAliveV311WindowBoundaryTest {

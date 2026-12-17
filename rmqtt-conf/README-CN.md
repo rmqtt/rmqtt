@@ -123,7 +123,7 @@ impl Listeners {
 | `min_keepalive` | `u16` | `0` | 最小保活间隔（秒） |
 | `max_keepalive` | `u16` | `65535` | 最大保活间隔（秒） |
 | `allow_zero_keepalive` | `bool` | `true` | 允许 keepalive=0 |
-| `keepalive_backoff` | `f32` | `0.75` | 保活退避因子 |
+| `keepalive_backoff` | `f32` | `0.75` | 保活退避因子；服务端超时窗口 = `ceil(keep_alive × backoff × 2)` 秒（默认 1.5×） |
 | `max_inflight` | `NonZeroU16` | `16` | 最大 in-flight 消息数 |
 | `handshake_timeout` | `Duration` | `15s` | MQTT 握手超时 |
 | `max_mqueue_len` | `usize` | `1000` | 最大消息队列长度 |

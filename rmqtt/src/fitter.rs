@@ -155,11 +155,10 @@ impl Fitter for DefaultFitter {
             )));
         }
 
-        if *keep_alive < 6 {
-            Ok(*keep_alive + 3)
-        } else {
-            Ok(((*keep_alive as f32 * self.listen_cfg.keepalive_backoff) * 2.0) as u16)
-        }
+        // Effective keep-alive timeout window: keep_alive * keepalive_backoff * 2
+        // (default backoff 0.75 -> 1.5x, the MQTT-3.1.2-24 deadline). Round up to
+        // whole seconds so odd keep_alive values never close before 1.5x.
+        Ok(((*keep_alive as f32 * self.listen_cfg.keepalive_backoff) * 2.0).ceil() as u16)
     }
 
     #[inline]
