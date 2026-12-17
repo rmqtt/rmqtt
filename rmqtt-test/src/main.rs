@@ -488,6 +488,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::empty_clientid_cleansession0_v311::*;
     use tests::functional::flapping_v311::*;
     use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue575_stray_puback_v311::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
@@ -713,6 +714,11 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(RetainV311RestartRecoveryTest);
     // G28 broker->client QoS 2 break point: no PUBREC -> DUP=1 retransmit
     suite.add(Qos2BrokerToClientNoPubrecV311Test);
+    // Issue #575 (v3.1.1 branch): a stray QoS 1 PUBACK must not complete an
+    // in-flight QoS 2 exchange; the unacknowledged PUBLISH must still be
+    // resent on session resume.
+    suite.add(Issue575StrayPubackResumeControlV311Test);
+    suite.add(Issue575StrayPubackDoesNotCompleteQos2V311Test);
     // --- P3 optional / low risk (G29-G32) ---
     // G29 65535-byte client id boundary
     suite.add(ConnectV311ClientId65535Test);
@@ -1112,6 +1118,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue532_tls_connect_ramp_stall::*;
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue574_negative_pubrec_v5::*;
+    use tests::functional::issue575_stray_puback_v5::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
@@ -1448,6 +1455,10 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(Issue574PubrecBelow0x80ControlV5Test);
     suite.add(Issue574NegativePubrecNoPubrelV5Test);
     suite.add(Issue574NegativePubrecReleasesInflightV5Test);
+    // Issue #575: a stray QoS 1 PUBACK for an in-flight QoS 2 PUBLISH must
+    // not complete the QoS 2 exchange or replenish the Receive Maximum quota.
+    suite.add(Issue575StrayPubackNoAckControlV5Test);
+    suite.add(Issue575StrayPubackDoesNotCompleteQos2V5Test);
     suite
 }
 

@@ -771,54 +771,110 @@ impl SessionState {
             }
 
             Packet::V3(v3::Packet::PublishAck { packet_id }) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&packet_id.get()) {
+                // A PUBACK completes only a QoS 1 PUBLISH (`UnAck`). A stray
+                // QoS 1 PUBACK carrying the Packet Identifier of an in-flight
+                // QoS 2 exchange must not complete it or free its credit
+                // [MQTT-3.3.4-9] [MQTT-4.3.3-3].
+                let iflt_msg =
+                    self.out_inflight().write().await.remove_if_status(&packet_id.get(), MomentStatus::UnAck);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
             }
             Packet::V5(v5::Packet::PublishAck(ack)) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack.packet_id.get()) {
+                // See above: PUBACK only acknowledges QoS 1.
+                let iflt_msg = self
+                    .out_inflight()
+                    .write()
+                    .await
+                    .remove_if_status(&ack.packet_id.get(), MomentStatus::UnAck);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
             }
 
             Packet::V3(v3::Packet::PublishReceived { packet_id }) => {
-                self.out_inflight().write().await.update_status(&packet_id.get(), MomentStatus::UnComplete);
-                sink.v3_mut().send_publish_release(packet_id).await?;
-            }
-            Packet::V5(v5::Packet::PublishReceived(ack)) => {
-                if ack.reason_code.is_success() {
+                // PUBREC belongs only to a QoS 2 exchange: ignore a stray
+                // PUBREC for a QoS 1 entry or an unknown Packet Identifier
+                // [MQTT-4.3.3-3]. A duplicate PUBREC (already `UnComplete`)
+                // still gets PUBREL resent.
+                let is_qos2 = {
+                    let inflight = self.out_inflight().read().await;
+                    matches!(
+                        inflight.get(packet_id.get()).map(|m| m.status),
+                        Some(MomentStatus::UnReceived | MomentStatus::UnComplete)
+                    )
+                };
+                if is_qos2 {
                     self.out_inflight()
                         .write()
                         .await
-                        .update_status(&ack.packet_id.get(), MomentStatus::UnComplete);
+                        .update_status(&packet_id.get(), MomentStatus::UnComplete);
+                    sink.v3_mut().send_publish_release(packet_id).await?;
+                }
+            }
+            Packet::V5(v5::Packet::PublishReceived(ack)) => {
+                // PUBREC belongs only to a QoS 2 exchange; a stray PUBREC for
+                // a QoS 1 entry or an unknown Packet Identifier must neither
+                // advance the exchange nor emit PUBREL [MQTT-4.3.3-3].
+                let is_qos2 = {
+                    let inflight = self.out_inflight().read().await;
+                    matches!(
+                        inflight.get(ack.packet_id.get()).map(|m| m.status),
+                        Some(MomentStatus::UnReceived | MomentStatus::UnComplete)
+                    )
+                };
+                if is_qos2 {
+                    if ack.reason_code.is_success() {
+                        self.out_inflight()
+                            .write()
+                            .await
+                            .update_status(&ack.packet_id.get(), MomentStatus::UnComplete);
 
-                    sink.v5_mut()
-                        .send_publish_release(PublishAck2 { packet_id: ack.packet_id, ..Default::default() })
-                        .await?;
-                } else {
-                    // [MQTT-4.3.3-4] PUBREL is only owed for a PUBREC whose
-                    // reason code is less than 0x80. A PUBREC of 0x80 or
-                    // greater completes the exchange: the PUBLISH is treated
-                    // as acknowledged and MUST NOT be answered with PUBREL or
-                    // retransmitted [MQTT-4.3.3-9] [MQTT-4.4.0-2]. Release the
-                    // out_inflight slot so the delivery window frees up.
-                    if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack.packet_id.get()) {
-                        //hook, message_ack
-                        self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
+                        sink.v5_mut()
+                            .send_publish_release(PublishAck2 {
+                                packet_id: ack.packet_id,
+                                ..Default::default()
+                            })
+                            .await?;
+                    } else {
+                        // [MQTT-4.3.3-4] PUBREL is only owed for a PUBREC whose
+                        // reason code is less than 0x80. A PUBREC of 0x80 or
+                        // greater completes the exchange: the PUBLISH is treated
+                        // as acknowledged and MUST NOT be answered with PUBREL or
+                        // retransmitted [MQTT-4.3.3-9] [MQTT-4.4.0-2]. Release the
+                        // out_inflight slot so the delivery window frees up.
+                        if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack.packet_id.get())
+                        {
+                            //hook, message_ack
+                            self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
+                        }
                     }
                 }
             }
 
             Packet::V3(v3::Packet::PublishComplete { packet_id }) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&packet_id.get()) {
+                // PUBCOMP completes only a QoS 2 exchange that already passed
+                // PUBREC (`UnComplete`).
+                let iflt_msg = self
+                    .out_inflight()
+                    .write()
+                    .await
+                    .remove_if_status(&packet_id.get(), MomentStatus::UnComplete);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
             }
             Packet::V5(v5::Packet::PublishComplete(ack2)) => {
-                if let Some(iflt_msg) = self.out_inflight().write().await.remove(&ack2.packet_id.get()) {
+                let iflt_msg = self
+                    .out_inflight()
+                    .write()
+                    .await
+                    .remove_if_status(&ack2.packet_id.get(), MomentStatus::UnComplete);
+                if let Some(iflt_msg) = iflt_msg {
                     //hook, message_ack
                     self.hook.message_acked(iflt_msg.from, &iflt_msg.publish).await;
                 }
