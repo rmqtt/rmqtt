@@ -1111,6 +1111,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue532_connect_ramp_stall::*;
     use tests::functional::issue532_tls_connect_ramp_stall::*;
     use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue574_negative_pubrec_v5::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
@@ -1441,6 +1442,12 @@ fn build_functional_v5_suite() -> TestSuite {
     // Issue #582: the v5 server-side keep-alive timer for Keep Alive < 6 s
     // must stay within 1.5 x Keep Alive like the v3.1.1 one.
     suite.add(Issue582SmallKeepaliveDeadlineV5Test);
+    // Issue #574: a v5 PUBREC with Reason Code >= 0x80 completes the QoS 2
+    // delivery — broker MUST NOT send PUBREL and MUST release the out_inflight
+    // slot. Positive control keeps < 0x80 (0x00 / 0x10) answered with PUBREL.
+    suite.add(Issue574PubrecBelow0x80ControlV5Test);
+    suite.add(Issue574NegativePubrecNoPubrelV5Test);
+    suite.add(Issue574NegativePubrecReleasesInflightV5Test);
     suite
 }
 

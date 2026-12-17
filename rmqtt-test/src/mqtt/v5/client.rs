@@ -103,6 +103,11 @@ pub struct MqttV5Client {
     /// control / Receive Maximum verification).
     auto_puback: Arc<AtomicBool>,
 
+    /// Whether to automatically answer incoming QoS 2 PUBLISH with PUBREC.
+    /// Disabling lets tests reply with a chosen reason code via
+    /// [`Self::send_pubrec`] (e.g. a negative PUBREC >= 0x80).
+    auto_pubrec: Arc<AtomicBool>,
+
     /// PUBACK (QoS 1) reason codes from the broker, as (packet_id, reason_code u8)
     puback_rx: mpsc::UnboundedReceiver<(NonZeroU16, u8)>,
 
@@ -161,6 +166,7 @@ impl MqttV5Client {
         let unsuback_waiters: UnsubAckWaiters = Arc::new(Mutex::new(HashMap::new()));
         let auto_pubcomp = Arc::new(AtomicBool::new(true));
         let auto_puback = Arc::new(AtomicBool::new(true));
+        let auto_pubrec = Arc::new(AtomicBool::new(true));
         let (pubrel_tx, pubrel_rx) = mpsc::unbounded_channel::<NonZeroU16>();
 
         //
@@ -218,6 +224,7 @@ impl MqttV5Client {
             let unsuback_waiters = unsuback_waiters.clone();
             let auto_pubcomp = auto_pubcomp.clone();
             let auto_puback = auto_puback.clone();
+            let auto_pubrec = auto_pubrec.clone();
             let pubrel_tx = pubrel_tx.clone();
             let puback_tx = puback_tx.clone();
             let pubrec_tx = pubrec_tx.clone();
@@ -304,7 +311,7 @@ impl MqttV5Client {
                                         reason_string: None,
                                     });
                                     let _ = writer.lock().await.send_packet(&ack).await;
-                                } else if qos == QoSTest::ExactlyOnce {
+                                } else if qos == QoSTest::ExactlyOnce && auto_pubrec.load(Ordering::Relaxed) {
                                     // QoS 2: send PUBREC
                                     let ack = PacketV5::PublishReceived(PublishAck {
                                         packet_id: pkt_id,
@@ -415,6 +422,7 @@ impl MqttV5Client {
             suback_waiters,
             auto_pubcomp,
             auto_puback,
+            auto_pubrec,
             pubrel_rx,
             puback_rx,
             pubrec_rx,
@@ -576,6 +584,26 @@ impl MqttV5Client {
         let ack = PacketV5::PublishAck(PublishAck {
             packet_id,
             reason_code: PublishAckReason::Success,
+            properties: UserProperties::default(),
+            reason_string: None,
+        });
+        self.writer.lock().await.send_packet(&ack).await?;
+        Ok(())
+    }
+
+    /// Enable/disable the automatic PUBREC sent in reply to an incoming QoS 2
+    /// PUBLISH. Disabling lets a test answer manually with a chosen reason
+    /// code via [`Self::send_pubrec`] (e.g. a negative PUBREC >= 0x80).
+    pub fn set_auto_pubrec(&self, enabled: bool) {
+        self.auto_pubrec.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Manually acknowledge an incoming QoS 2 PUBLISH (broker -> client) with
+    /// the given PUBREC reason code.
+    pub async fn send_pubrec(&self, packet_id: NonZeroU16, reason_code: PublishAckReason) -> Result<()> {
+        let ack = PacketV5::PublishReceived(PublishAck {
+            packet_id,
+            reason_code,
             properties: UserProperties::default(),
             reason_string: None,
         });
