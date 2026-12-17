@@ -274,7 +274,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (172 cases) — MQTT 3.1.1
+### `functional_v311` (174 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -283,7 +283,7 @@ and boundary scenarios:
 | QoS 2 / resume | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` |
 | Retained | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | Last Will | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
-| Keep alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` |
+| Keep alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` / `issue582_small_keepalive_deadline_v311` / `issue582_odd_keepalive_not_closed_early_v311` (issue #582: silent connections with KA < 6 s close within `[1.5 x KA, ceil(1.5 x KA) + slack]`, and odd KA values never close before the 1.5 x bound) |
 | Session | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` / `takeover_cleansession_live_v311` [MQTT-3.1.2-6] (issue #573: a live CleanSession=1 session taken over with CleanSession=0 must answer `session_present = 0` and inherit no subscription) / `takeover_cleansession_positive_resumes_v311` (a live CleanSession=0 session still resumes with `session_present = 1` and its subscription) / `takeover_cleansession_disconnect_control_v311` |
 | Wildcard | `wildcard_plus` / `hash` / `case_sensitive` / `leading_slash` / `hash_not_last` / `overlap` / `empty_levels` |
 | Auth / dollar / shared | `auth_empty_client_id_fail` / `auth_connect_disconnect_sequence` / `dollar_topics` / `dollar_topics_non_leading_v311` [MQTT-4.7.2-1] / `shared_sub_v311` |
@@ -302,7 +302,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (137 cases) — MQTT 5.0
+### `functional_v5` (143 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -328,7 +328,7 @@ and boundary scenarios:
 | Response/Problem Information (info) | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` — record-type observations, never failures |
 | Protocol errors | `protocol_error_v5_bad_remaining_length` / `protocol_error_v5_disconnect_bad_flags` / `protocol_error_v5_invalid_utf8_topic` / `protocol_error_v5_publish_dup_on_qos0` / `protocol_error_v5_publish_empty_topic` / `protocol_error_v5_publish_packet_id_zero` / `protocol_error_v5_publish_qos3` / `protocol_error_v5_reserved_packet_type` / `protocol_error_v5_retain_handling_3` / `protocol_error_v5_sub_id_zero` / `protocol_error_v5_sub_options_reserved_bits` / `protocol_error_v5_subscribe_empty_payload` / `protocol_error_v5_subscribe_packet_id_zero` / `protocol_error_v5_subscribe_qos0_fixed_header` / `protocol_error_v5_subscribe_qos3` / `protocol_error_v5_unsolicited_auth` / `protocol_error_v5_unsubscribe_empty_payload` / `protocol_error_v5_unsubscribe_packet_id_zero` / `protocol_error_v5_unsubscribe_qos0_fixed_header` / `protocol_error_v5_unsubscribe_with_sub_id` / `protocol_error_v5_user_property_bad_utf8` |
 | Disconnect | `disconnect_reason_v5` |
-| Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) |
+| Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) / `issue582_small_keepalive_deadline_v5` (issue #582: the v5 server-side keep-alive timer for KA < 6 s also closes within 1.5 x KA) |
 | Message lifecycle (issue #513) | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] — FIXED, now PASSing (the outgoing Message Expiry Interval is decremented by the time spent in the retain store); `message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] — FIXED, now PASSing (an `UnComplete` exchange is no longer deleted by Message Expiry); `oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] — FIXED, now PASSing; see the note below |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable` (executed in the `functional_v5@retain-disabled` sub-suite) |
 | Flapping protection (the `flapping` config) | `flapping_ban_v5` — the first 3 CONNECTs are all answered 0x00; from the 4th on the connection is refused with **0x8A** (Banned) and `$SYS/brokers/{node}/flapping/banned` carries a notice with `"dimension":"clientid"` and `"count":4`; once `ban_time` lapses a single CONNECT goes through (which proves the offending window was discarded, i.e. no "release then instant re-ban") |
@@ -346,8 +346,8 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 137 cases: the default-config group runs 111 of them and
-> the other 26 need a different broker config, so they are split into sixteen
+> `functional_v5` totals 143 cases: the default-config group runs 117 of them and
+> the other 26 need a different broker config, so they are split into fourteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
@@ -361,11 +361,13 @@ and boundary scenarios:
 > `functional_v5@issue-session-takeover` (3) (the security-report
 > reproductions described below).
 > A full `--suites functional_v5` run reports
-> `Total: 137 | Passed: 128 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
-> — no bare failures: the fifteen placeholder reproductions and the three
-> takeover reproductions pass (see below), and `topic_alias_v5_over_max` flipped
-> to PASS once the Topic Alias Maximum the Server advertises started being
-> enforced.
+> `Total: 143 | Passed: 132 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> — the two bare failures are the defect arms of open issues #585 and #586
+> (`issue585_disconnect_sei0_open_tcp_takeover_v5`,
+> `issue586_takeover_will_delay_suppressed_v5`; their control arms pass); the
+> fifteen placeholder reproductions and the three takeover reproductions pass
+> (see below), and `topic_alias_v5_over_max` flipped to PASS once the Topic
+> Alias Maximum the Server advertises started being enforced.
 
 > **Security reproductions (external reports, 2026-12-04, 2026-12-13 and 2026-12-15).**
 > Forty-three cases — thirty-seven in `functional_v311`, five in

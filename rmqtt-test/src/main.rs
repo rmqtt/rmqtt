@@ -488,6 +488,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::empty_clientid_cleansession0_v311::*;
     use tests::functional::flapping_v311::*;
     use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -544,6 +545,10 @@ fn build_functional_v311_suite() -> TestSuite {
     // KeepAlive / PING
     suite.add(KeepAliveV311Test);
     suite.add(KeepAliveTimeoutTest);
+    // GitHub issue #582: keep-alive timer window for Keep Alive < 6 s (and
+    // odd-KA rounding) must stay on the 1.5 x Keep Alive side of the bound.
+    suite.add(Issue582SmallKeepaliveDeadlineV311Test);
+    suite.add(Issue582OddKeepaliveNotClosedEarlyV311Test);
     // Shared subscriptions
     suite.add(SharedSubV311Test);
     // Authentication edge cases
@@ -1106,6 +1111,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue532_connect_ramp_stall::*;
     use tests::functional::issue532_tls_connect_ramp_stall::*;
     use tests::functional::issue573_sei0_takeover::*;
+    use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
     use tests::functional::keepalive::*;
@@ -1432,6 +1438,9 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(Issue586TakeoverWillDelaySuppressedV5Test);
     suite.add(Issue586TakeoverWillDelayZeroControlV5Test);
     suite.add(Issue586TakeoverWillDelayCleanStartControlV5Test);
+    // Issue #582: the v5 server-side keep-alive timer for Keep Alive < 6 s
+    // must stay within 1.5 x Keep Alive like the v3.1.1 one.
+    suite.add(Issue582SmallKeepaliveDeadlineV5Test);
     suite
 }
 

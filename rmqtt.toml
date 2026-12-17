@@ -220,7 +220,9 @@ listener.tcp.external.min_keepalive = 0
 #greater than this value will set keepalive to this value in CONNACK (MQTT V5),
 #default value: 65535, unit: seconds
 listener.tcp.external.max_keepalive = 65535
-# > 0.5, Keepalive * backoff * 2
+#Keepalive backoff factor; the server-side keep-alive timeout window is
+#ceil(Keepalive * keepalive_backoff * 2) seconds. Default 0.75 -> 1.5 x Keepalive
+#(must be > 0.5 so the window exceeds the Keep Alive period)
 listener.tcp.external.keepalive_backoff = 0.75
 #Flight window size. The flight window is used to store the unanswered QoS 1 and QoS 2 messages
 listener.tcp.external.max_inflight = 16

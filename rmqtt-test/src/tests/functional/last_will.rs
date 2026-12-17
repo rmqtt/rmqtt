@@ -397,8 +397,8 @@ impl TestCase for LastWillV311KeepAliveTimeoutTest {
                 topic: ByteString::from(will_topic.as_str()),
                 message: bytes::Bytes::from_static(b"will-ka-timeout"),
             };
-            // keep_alive = 2s → effective window = 2 + 3 = 5s (value < 6
-            // bumped by +3 in DefaultFitter::keep_alive). Stay silent > 8s.
+            // keep_alive = 2s → effective window = ceil(2 * 0.75 * 2) = 3s
+            // (DefaultFitter::keep_alive). Stay silent > 8s.
             let client = crate::mqtt::v311::MqttV311Client::connect_with_options(
                 &ctx.config.broker_addr,
                 &format!("lwt-ka-client-{uid}"),
