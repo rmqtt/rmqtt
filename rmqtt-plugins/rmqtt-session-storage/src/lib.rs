@@ -55,7 +55,9 @@ use rmqtt::inflight::OutInflightMessage;
 use rmqtt::macros::Plugin;
 use rmqtt::session::SessionState;
 use session::{Basic, StorageSessionManager, StoredSessionInfo, StoredSessionInfos};
-use session::{StoredKey, BASIC, DISCONNECT_INFO, INFLIGHT_MESSAGES, LAST_TIME, SESSION_SUB_MAP};
+use session::{
+    StoredKey, BASIC, DISCONNECT_INFO, INFLIGHT_MESSAGES, IN_INFLIGHT_PIDS, LAST_TIME, SESSION_SUB_MAP,
+};
 
 mod config;
 mod session;
@@ -237,6 +239,17 @@ impl StoragePlugin {
                         Ok(None) => {}
                         Err(e) => {
                             log::warn!("{id_key:?} load offline session inflight messages error, {e}");
+                        }
+                    }
+
+                    match m.get::<_, Vec<u16>>(IN_INFLIGHT_PIDS).await {
+                        Ok(Some(pids)) => {
+                            log::debug!("in_inflight_pids: {pids:?}");
+                            s_info.in_inflight_pids = pids;
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            log::warn!("{id_key:?} load offline session inbound inflight pids error, {e}");
                         }
                     }
 
@@ -788,6 +801,13 @@ impl StorageHandler {
                 let out_inflight = session.out_inflight();
                 for item in stored.inflight_messages.drain(..) {
                     out_inflight.write().await.push_back(item);
+                }
+
+                // Restore the inbound QoS 2 exchanges awaiting PUBREL so a
+                // retransmission after the restart is not delivered twice
+                // [MQTT-4.3.3-10].
+                if !stored.in_inflight_pids.is_empty() {
+                    session.in_inflight_restore(&stored.in_inflight_pids).await;
                 }
 
                 if let Err(e) = self

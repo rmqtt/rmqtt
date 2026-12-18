@@ -5,6 +5,7 @@
 //! session data (subscriptions, disconnect info, offline messages) to an
 //! external storage backend.
 
+use std::num::NonZeroU16;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use rmqtt::{
     session::{SessionLike, SessionManager},
     types::{
         ClientId, ConnectInfo, ConnectInfoType, DashMap, Disconnect, FitterType, From, Id, IsPing,
-        ListenerConfig, MessageQueueType, Password, Publish, Reason, SessionSubMap, SessionSubs,
+        ListenerConfig, MessageQueueType, Password, Publish, QoS, Reason, SessionSubMap, SessionSubs,
         SubscriptionOptions, Subscriptions, TimestampMillis, TopicFilter, UserName,
     },
     types::{DisconnectInfo, OutInflightType},
@@ -38,6 +39,7 @@ pub(crate) const DISCONNECT_INFO: &[u8] = b"2";
 pub(crate) const SESSION_SUB_MAP: &[u8] = b"3";
 pub(crate) const BASIC: &[u8] = b"4";
 pub(crate) const INFLIGHT_MESSAGES: &[u8] = b"5";
+pub(crate) const IN_INFLIGHT_PIDS: &[u8] = b"6";
 
 #[derive(Clone)]
 pub(crate) struct StorageSessionManager {
@@ -83,6 +85,15 @@ impl SessionManager for StorageSessionManager {
         last_id: Option<Id>,
     ) -> Result<Arc<dyn SessionLike>> {
         let clean_start = conn_info.clean_start();
+        // MQTT 5.0: Clean Start only discards any *previous* session state at
+        // connect time; whether the new session outlives the Network Connection
+        // is decided by the Session Expiry Interval alone (v3.1.1:
+        // CleanSession = 0). A Clean Start 1 + SEI > 0 session is therefore
+        // persistent and must be written to storage too.
+        let persistent = match conn_info.as_ref() {
+            ConnectInfo::V3(_, c) => !c.clean_session,
+            _ => !fitter.session_expiry_interval(None).is_zero(),
+        };
         let inner = DefaultSession::new(
             id,
             scx,
@@ -99,7 +110,7 @@ impl SessionManager for StorageSessionManager {
             disconnect_info,
         );
 
-        if clean_start {
+        if clean_start && !persistent {
             Ok(Arc::new(inner))
         } else {
             let id_str = inner.id().to_string();
@@ -107,8 +118,9 @@ impl SessionManager for StorageSessionManager {
             let offline_messages_list =
                 self.storage_db.list(make_list_stored_key(id_str.as_str()), None).await;
 
-            //Only when 'clean_session' is equal to false or 'clean_start' is equal to false, the
-            // session information persistence feature will be initiated.
+            //Only when 'clean_session' is equal to false or 'clean_start' is equal to false, or the
+            //Clean Start session has a non-zero Session Expiry Interval, the session information
+            //persistence feature will be initiated.
             let s = Arc::new(StorageSession::new(
                 inner,
                 fitter,
@@ -385,6 +397,31 @@ impl StorageSession {
         Ok(())
     }
 
+    /// Persist the inbound QoS 2 Packet Identifiers that are still awaiting
+    /// PUBREL, so a DUP=1 retransmission after a broker restart is deduplicated
+    /// [MQTT-4.3.3-10].
+    #[inline]
+    async fn _save_in_inflight_pids(
+        session_info_map: &StorageMap,
+        pids: Vec<u16>,
+        write_failures: &AtomicU64,
+    ) {
+        if let Err(e) = session_info_map.insert(IN_INFLIGHT_PIDS, &pids).await {
+            log::error!("save inbound inflight pids error, {e}");
+            write_failures.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    async fn save_in_inflight_pids(&self) {
+        let session_info_map = self.session_info_map.clone();
+        let write_failures = self.write_failures.clone();
+        let pids = self.inner.in_inflight_pids().await;
+        tokio::spawn(async move {
+            Self::_save_in_inflight_pids(&session_info_map, pids, &write_failures).await;
+        });
+    }
+
     #[inline]
     async fn _disconnect_info(&self) -> DisconnectInfo {
         self.inner.disconnect_info.read().await.clone()
@@ -481,6 +518,40 @@ impl SessionLike for StorageSession {
     #[inline]
     fn out_inflight(&self) -> &OutInflightType {
         self.inner.out_inflight()
+    }
+
+    #[inline]
+    async fn in_inflight_add(&self, packet_id: NonZeroU16, qos: QoS) -> std::result::Result<bool, Reason> {
+        let added = self.inner.in_inflight_add(packet_id, qos).await?;
+        if added {
+            self.save_in_inflight_pids().await;
+        }
+        Ok(added)
+    }
+
+    #[inline]
+    async fn in_inflight_exist(&self, packet_id: &NonZeroU16) -> bool {
+        self.inner.in_inflight_exist(packet_id).await
+    }
+
+    #[inline]
+    async fn in_inflight_remove(&self, packet_id: &NonZeroU16) -> bool {
+        let removed = self.inner.in_inflight_remove(packet_id).await;
+        if removed {
+            self.save_in_inflight_pids().await;
+        }
+        removed
+    }
+
+    #[inline]
+    async fn in_inflight_pids(&self) -> Vec<u16> {
+        self.inner.in_inflight_pids().await
+    }
+
+    #[inline]
+    async fn in_inflight_restore(&self, pids: &[u16]) {
+        self.inner.in_inflight_restore(pids).await;
+        self.save_in_inflight_pids().await;
     }
 
     #[inline]
@@ -773,6 +844,8 @@ pub(crate) struct StoredSessionInfo {
     pub disconnect_info: Option<DisconnectInfo>,
     pub offline_messages: Vec<(From, Publish)>,
     pub inflight_messages: Vec<OutInflightMessage>,
+    /// Inbound QoS 2 Packet Identifiers still awaiting PUBREL.
+    pub in_inflight_pids: Vec<u16>,
     pub last_time: TimestampMillis,
 }
 
@@ -787,6 +860,7 @@ impl StoredSessionInfo {
             disconnect_info: None,
             offline_messages: Vec::new(),
             inflight_messages: Vec::new(),
+            in_inflight_pids: Vec::new(),
             last_time,
         }
     }

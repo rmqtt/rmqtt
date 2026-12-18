@@ -373,6 +373,12 @@ async fn _handshake(
         }
     };
 
+    // Restore the inbound QoS 2 exchanges that were still awaiting PUBREL in
+    // the resumed session [MQTT-4.3.3-10].
+    if let Some(offline_info) = &offline_info {
+        session.in_inflight_restore(&offline_info.in_inflight_pids).await;
+    }
+
     let mut keep_alive = connect_info.keep_alive();
     let keep_alive = match session.fitter.keep_alive(&mut keep_alive) {
         Ok(keep_alive) => keep_alive,
@@ -415,7 +421,7 @@ async fn _handshake(
 
     //transfer session state
     if let Some(o) = offline_info {
-        if let Err(e) = state.tx().unbounded_send(Message::SessionStateTransfer(o, clean_session)) {
+        if let Err(e) = state.tx().unbounded_send(Message::SessionStateTransfer(Box::new(o), clean_session)) {
             return Err((
                 ConnectAckReason::V3(ConnectAckReasonV3::ServiceUnavailable),
                 e.into(),

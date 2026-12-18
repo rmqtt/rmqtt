@@ -2109,7 +2109,7 @@ pub enum Message {
     Subscribe(Subscribe, oneshot::Sender<Result<SubscribeReturn>>),
     Subscribes(Vec<Subscribe>, Option<oneshot::Sender<Vec<Result<SubscribeReturn>>>>),
     Unsubscribe(Unsubscribe, oneshot::Sender<Result<()>>),
-    SessionStateTransfer(OfflineInfo, CleanStart),
+    SessionStateTransfer(Box<OfflineInfo>, CleanStart),
 }
 
 /// Status information for an MQTT session.

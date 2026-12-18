@@ -415,6 +415,14 @@ async fn _handshake(
         }
     };
 
+    // Restore the inbound QoS 2 exchanges that were still awaiting PUBREL in
+    // the resumed session [MQTT-4.3.3-10]. Doing this at construction (before
+    // any client packet can be read) avoids racing the transfer message with
+    // the client's DUP=1 retransmission.
+    if let Some(offline_info) = &offline_info {
+        session.in_inflight_restore(&offline_info.in_inflight_pids).await;
+    }
+
     let mut server_keepalive_sec = connect_info.keep_alive();
     let keep_alive = match session.fitter.keep_alive(&mut server_keepalive_sec) {
         Ok(keep_alive) => keep_alive,
@@ -459,7 +467,7 @@ async fn _handshake(
 
     //transfer session state
     if let Some(o) = offline_info {
-        if let Err(e) = state.tx().unbounded_send(Message::SessionStateTransfer(o, clean_session)) {
+        if let Err(e) = state.tx().unbounded_send(Message::SessionStateTransfer(Box::new(o), clean_session)) {
             return Err((
                 ConnectAckReason::V5(ConnectAckReasonV5::ServerUnavailable),
                 e.into(),
