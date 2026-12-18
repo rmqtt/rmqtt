@@ -748,6 +748,14 @@ impl SessionState {
                 self.process_publish(sink, p.create_time(timestamp_millis())).await?;
             }
             Packet::V5(v5::Packet::Publish(publish)) => {
+                // [MQTT-3.3.4-6] A PUBLISH packet sent from a Client to a Server
+                // MUST NOT contain a Subscription Identifier. It is a Protocol
+                // Error: DISCONNECT 0x82 and close [MQTT-4.13.1-1].
+                if publish.properties.as_ref().is_some_and(|p| !p.subscription_ids.is_empty()) {
+                    return Err(Reason::ProtocolError(ByteString::from_static(
+                        "PUBLISH from a client must not contain a Subscription Identifier",
+                    )));
+                }
                 log::debug!("{} publish: {:?}", self.id, publish);
                 let p: Publish = publish.into();
                 self.process_publish(sink, p.create_time(timestamp_millis())).await?;
@@ -1563,6 +1571,7 @@ impl SessionState {
                 let sub_shared_group = sub.opts.shared_group().cloned();
                 let retain_handling = sub.opts.retain_handling();
                 let prev_opts_is_none = sub_ret.prev_opts.is_none();
+                let sub_id = sub.opts.subscription_identifier();
                 tokio::spawn(async move {
                     _send_subscribe_messages(
                         scx,
@@ -1572,6 +1581,7 @@ impl SessionState {
                         retain_handling,
                         prev_opts_is_none,
                         qos,
+                        sub_id,
                     )
                     .await;
                 });
@@ -2183,6 +2193,7 @@ async fn _send_retain_messages(
     id: &Id,
     retains: Vec<(TopicName, Retain)>,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 ) -> Result<()> {
     for (topic, mut retain) in retains {
         log::debug!("{:?} topic:{:?}, retain:{:?}", id, topic, retain);
@@ -2192,6 +2203,17 @@ async fn _send_retain_messages(
         retain.publish.qos = retain.publish.qos.less_value(qos);
         retain.publish.topic = topic;
         retain.publish.packet_id = None;
+        // [MQTT-3.3.4-3] A retained message sent as the result of this
+        // subscription must carry the subscription's Subscription Identifier
+        // (and none when the subscription has none). This path bypasses
+        // `forwards_to`, so overwrite the stored copy's list here.
+        let sub_ids: Vec<SubscriptionIdentifier> = sub_id.into_iter().collect();
+        if let Some(props) = &mut retain.publish.properties {
+            props.subscription_ids = sub_ids;
+        } else if !sub_ids.is_empty() {
+            retain.publish.properties =
+                Some(v5::PublishProperties { subscription_ids: sub_ids, ..Default::default() });
+        }
         // `create_time` is deliberately left at the value stamped when the server first
         // received the PUBLISH, i.e. the start of the message's lifetime. It is the only
         // clock available here: the storage backend keeps the message verbatim and, with
@@ -2224,6 +2246,7 @@ async fn _send_retain_excludeds(
     retain_handling: Option<RetainHandling>,
     prev_opts_is_none: bool,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 ) -> Result<Option<Vec<(NodeId, MsgID)>>> {
     if !scx.extends.retain().await.enable() {
         return Ok(None);
@@ -2239,7 +2262,7 @@ async fn _send_retain_excludeds(
     log::debug!("send_retain_enable: {}, prev_opts.is_none: {}", send_retain_enable, prev_opts_is_none,);
 
     let excludeds = if send_retain_enable {
-        let handler = SendRetainMessagesHandler { scx: scx.clone(), id: id.clone(), qos };
+        let handler = SendRetainMessagesHandler { scx: scx.clone(), id: id.clone(), qos, sub_id };
         scx.extends.shared().await.retain_load_with(topic_filter, Arc::new(handler)).await?
     } else {
         Vec::new()
@@ -2255,6 +2278,7 @@ struct SendRetainMessagesHandler {
     scx: ServerContext,
     id: Id,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 }
 
 #[cfg(feature = "retain")]
@@ -2266,7 +2290,7 @@ impl RetainLoadCallback for SendRetainMessagesHandler {
             .filter_map(|(_, r)| r.msg_id.map(|msg_id| (r.from.node_id, msg_id)))
             .collect::<Vec<_>>();
 
-        _send_retain_messages(&self.scx, &self.id, retains, self.qos).await?;
+        _send_retain_messages(&self.scx, &self.id, retains, self.qos, self.sub_id).await?;
 
         Ok(excludeds)
     }
@@ -2278,6 +2302,7 @@ impl RetainLoadCallback for SendRetainMessagesHandler {
 /// Logs errors internally — no error propagation to the caller.
 #[inline]
 #[allow(unused_variables)]
+#[allow(clippy::too_many_arguments)]
 #[cfg(any(feature = "retain", feature = "msgstore"))]
 async fn _send_subscribe_messages(
     scx: ServerContext,
@@ -2287,17 +2312,26 @@ async fn _send_subscribe_messages(
     retain_handling: Option<RetainHandling>,
     prev_opts_is_none: bool,
     qos: QoS,
+    sub_id: Option<SubscriptionIdentifier>,
 ) {
     #[cfg(feature = "retain")]
-    let excludeds =
-        match _send_retain_excludeds(&scx, &id, &topic_filter, retain_handling, prev_opts_is_none, qos).await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                log::warn!("{:?} retain excludeds error: {:?}", id, e);
-                None
-            }
-        };
+    let excludeds = match _send_retain_excludeds(
+        &scx,
+        &id,
+        &topic_filter,
+        retain_handling,
+        prev_opts_is_none,
+        qos,
+        sub_id,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("{:?} retain excludeds error: {:?}", id, e);
+            None
+        }
+    };
 
     #[cfg(not(feature = "retain"))]
     let excludeds: Option<Vec<(NodeId, MsgID)>> = None;
