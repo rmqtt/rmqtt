@@ -2302,6 +2302,7 @@ impl RetainLoadCallback for SendRetainMessagesHandler {
 /// Logs errors internally — no error propagation to the caller.
 #[inline]
 #[allow(unused_variables)]
+#[allow(clippy::too_many_arguments)]
 #[cfg(any(feature = "retain", feature = "msgstore"))]
 async fn _send_subscribe_messages(
     scx: ServerContext,
