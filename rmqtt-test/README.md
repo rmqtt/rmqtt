@@ -302,7 +302,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (148 cases) — MQTT 5.0
+### `functional_v5` (150 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -318,7 +318,7 @@ and boundary scenarios:
 | Retain handling | `retain_handling_new_v5` / `retain_handling_no_at_subscribe_v5` / `retain_as_published_v5` |
 | Message expiry | `publication_expiry_v5` / `message_expiry_v5_forwarded` / `message_expiry_v5_queued_drop` |
 | Will | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` |
-| Packet size / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `server_keepalive_v5` |
+| Packet size / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `issue596_publish_at_max_packet_size_v5` / `issue596_publish_at_max_packet_size_hdr3_v5` (issue #596: Maximum Packet Size bounds the total packet size, so a forwarded PUBLISH of exactly the limit — and 1-3 bytes below it depending on the fixed-header length — must be delivered, not discarded; both cases calibrate the forwarded overhead and assert M+1 is still dropped) / `server_keepalive_v5` |
 | Request/Response & properties | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | Subscription options | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
 | Retained | `retain_v5_store_and_deliver` / `retain_v5_empty_payload_deletes` / `retain_v5_overwrite` / `retain_v5_live_message_not_retained` / `retain_v5_will` |
@@ -346,7 +346,7 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 148 cases: the default-config group runs 122 of them and
+> `functional_v5` totals 150 cases: the default-config group runs 124 of them and
 > the other 26 need a different broker config, so they are split into fourteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
@@ -361,7 +361,7 @@ and boundary scenarios:
 > `functional_v5@issue-session-takeover` (3) (the security-report
 > reproductions described below).
 > A full `--suites functional_v5` run reports
-> `Total: 148 | Passed: 137 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 150 | Passed: 139 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > — the two bare failures are the defect arms of open issues #585 and #586
 > (`issue585_disconnect_sei0_open_tcp_takeover_v5`,
 > `issue586_takeover_will_delay_suppressed_v5`; their control arms pass); the

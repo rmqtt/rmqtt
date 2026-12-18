@@ -319,7 +319,7 @@ impl EncodeLtd for SubscribeAck {
             return usize::MAX; // bail to avoid overflow
         }
 
-        2 + ack_props::encoded_size(&self.properties, &self.reason_string, limit - 2 - len as u32) + len
+        2 + ack_props::encoded_size(&self.properties, &self.reason_string, reduce_limit(limit, 2 + len)) + len
     }
 
     fn encode(&self, buf: &mut BytesMut, size: u32) -> Result<(), EncodeError> {

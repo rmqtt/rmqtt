@@ -206,7 +206,11 @@ impl Default for PublishAck2 {
 
 impl EncodeLtd for PublishAck {
     fn encoded_size(&self, limit: u32) -> usize {
-        let prop_len = ack_props::encoded_size(&self.properties, &self.reason_string, limit - HEADER_LEN - 4); // limit - HEADER_LEN - len(packet_len.max())
+        let prop_len = ack_props::encoded_size(
+            &self.properties,
+            &self.reason_string,
+            reduce_limit(limit, HEADER_LEN as usize + 4),
+        ); // limit - HEADER_LEN - len(packet_len.max())
         HEADER_LEN as usize + prop_len
     }
 
@@ -221,7 +225,11 @@ impl EncodeLtd for PublishAck {
 impl EncodeLtd for PublishAck2 {
     fn encoded_size(&self, limit: u32) -> usize {
         const HEADER_LEN: u32 = 2 + 1; // fixed header + packet id + reason code
-        let prop_len = ack_props::encoded_size(&self.properties, &self.reason_string, limit - HEADER_LEN - 4); // limit - HEADER_LEN - prop_len.max()
+        let prop_len = ack_props::encoded_size(
+            &self.properties,
+            &self.reason_string,
+            reduce_limit(limit, HEADER_LEN as usize + 4),
+        ); // limit - HEADER_LEN - prop_len.max()
         HEADER_LEN as usize + prop_len
     }
 
