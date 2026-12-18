@@ -929,12 +929,12 @@ impl Shared for DefaultShared {
             p.retain = retain;
             p.qos = p.qos.less_value(opts.qos());
             p.packet_id = None;
-            if let Some(sub_ids) = sub_ids {
-                if let Some(p) = &mut p.properties {
-                    p.subscription_ids = sub_ids;
-                }
+            // The forwarded copy carries exactly the Subscription Identifiers of
+            // the subscription that matched; when the subscription has none the
+            // list must be emptied, not left as the publisher's [MQTT-3.3.4-4].
+            if let Some(p) = &mut p.properties {
+                p.subscription_ids = sub_ids.unwrap_or_default();
             }
-            // p.properties.subscription_ids = sub_ids;
 
             let (tx, to) = if let Some((tx, to)) = self.tx(&client_id) {
                 (tx, to)

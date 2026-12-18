@@ -1124,6 +1124,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
+    use tests::functional::issue594_publish_sub_id_v5::*;
     use tests::functional::issue596_max_packet_size_boundary::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
@@ -1143,6 +1144,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::request_problem_info_v5::*;
     use tests::functional::request_response_v5::*;
     use tests::functional::retain_handling_v5::*;
+    use tests::functional::retain_sub_id_v5::*;
     use tests::functional::retain_unavailable_v5::*;
     use tests::functional::retain_v5::*;
     use tests::functional::server_disconnect_v5::*;
@@ -1480,6 +1482,20 @@ fn build_functional_v5_suite() -> TestSuite {
     // sentinel positive control.
     suite.add(Issue596MaxPacketSizeBoundaryV5Test);
     suite.add(Issue596MaxPacketSizeBoundaryHdr3V5Test);
+    // Issue #594: [MQTT-3.3.4-6] a client PUBLISH carrying a Subscription
+    // Identifier is a Protocol Error (DISCONNECT 0x82) and must not be
+    // forwarded with the publisher's identifier. Control phase publishes
+    // without the property (S1 gets none, S2 gets [7]); the defect phase
+    // publishes with identifier 5 and expects DISCONNECT 0x82 + no delivery.
+    // Cluster (broadcast / raft) variants live in functional_v5_cluster.
+    suite.add(Issue594PublishSubIdV5Test);
+    // Retained-on-subscribe must carry the matching subscription's
+    // Subscription Identifier [MQTT-3.3.4-3]: `_send_retain_messages`
+    // bypasses the live forwarding path, so S2 (identifier 7) receives the
+    // retained message with none; a live control on the same topic already
+    // carries [7]. Cluster (broadcast / raft) variants live in
+    // functional_v5_cluster.
+    suite.add(RetainSubIdV5Test);
     suite
 }
 
@@ -1491,7 +1507,9 @@ fn build_functional_v5_cluster_suite() -> TestSuite {
     use tests::functional::issue532_cluster_connect_ramp_stall::*;
     use tests::functional::issue532_live_cluster::*;
     use tests::functional::issue532_tls_cluster_connect_ramp_stall::*;
+    use tests::functional::issue594_publish_sub_id_v5::*;
     use tests::functional::qos2_pubrel_resume_collision_cluster::*;
+    use tests::functional::retain_sub_id_v5::*;
 
     let mut suite = TestSuite::new("functional_v5_cluster");
     suite.add(Qos2PubrelResumeCollisionClusterTest);
@@ -1513,6 +1531,20 @@ fn build_functional_v5_cluster_suite() -> TestSuite {
     // RMQTT_LIVE_NODES. Entry point: rmqtt-test/docker/issue532-live/run.sh;
     // details in issue532_live_cluster.rs.
     suite.add(Issue532LiveClusterTest);
+    // Issue #594 in cluster form: the same client->server Subscription
+    // Identifier defect, run against a two-node broadcast cluster (1886/1887)
+    // and a three-node raft cluster (1888/1889/1890). Subscribers on node 1,
+    // publisher on node 2; both cases own their nodes, so --no-broker is
+    // expected (the ports do not overlap the default broker). Details in
+    // issue594_publish_sub_id_v5.rs.
+    suite.add(Issue594PublishSubIdClusterBroadcastV5Test);
+    suite.add(Issue594PublishSubIdClusterRaftV5Test);
+    // Retained-on-subscribe Subscription Identifier (follow-up to #594), same
+    // cluster shapes: the cases copy the fixture node configs into
+    // target/retain-subid-cluster/ with rmqtt-retainer enabled, publish the
+    // retained message on node 2, and subscribe on node 1.
+    suite.add(RetainSubIdClusterBroadcastV5Test);
+    suite.add(RetainSubIdClusterRaftV5Test);
     suite
 }
 

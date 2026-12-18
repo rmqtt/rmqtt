@@ -328,6 +328,8 @@ and boundary scenarios:
 | Response/Problem Information (info) | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` — record-type observations, never failures |
 | Protocol errors | `protocol_error_v5_bad_remaining_length` / `protocol_error_v5_disconnect_bad_flags` / `protocol_error_v5_invalid_utf8_topic` / `protocol_error_v5_publish_dup_on_qos0` / `protocol_error_v5_publish_empty_topic` / `protocol_error_v5_publish_packet_id_zero` / `protocol_error_v5_publish_qos3` / `protocol_error_v5_reserved_packet_type` / `protocol_error_v5_retain_handling_3` / `protocol_error_v5_sub_id_zero` / `protocol_error_v5_sub_options_reserved_bits` / `protocol_error_v5_subscribe_empty_payload` / `protocol_error_v5_subscribe_packet_id_zero` / `protocol_error_v5_subscribe_qos0_fixed_header` / `protocol_error_v5_subscribe_qos3` / `protocol_error_v5_unsolicited_auth` / `protocol_error_v5_unsubscribe_empty_payload` / `protocol_error_v5_unsubscribe_packet_id_zero` / `protocol_error_v5_unsubscribe_qos0_fixed_header` / `protocol_error_v5_unsubscribe_with_sub_id` / `protocol_error_v5_user_property_bad_utf8` |
 | Disconnect | `disconnect_reason_v5` |
+| Issue #594 (Subscription Identifier in a client PUBLISH) | `issue594_publish_sub_id_v5` — a QoS 1 PUBLISH carrying Subscription Identifier 5 must be refused with DISCONNECT 0x82 [MQTT-3.3.4-6] and delivered to nobody; the control phase (same PUBLISH without the property) asserts S1 (no identifier) receives none and S2 (identifier 7) receives `[7]`. Cluster (broadcast / raft) variants live in `functional_v5_cluster` |
+| Follow-up to #594 (retained-on-subscribe Subscription Identifier) | `retain_sub_id_v5` — a retained message delivered on SUBSCRIBE must carry the matching subscription's Subscription Identifier [MQTT-3.3.4-3]: after a retained QoS 1 PUBLISH is stored, S1 (plain) must receive it with no identifier and S2 (identifier 7) must receive `[7]`; a live non-retained control publish on the same topic asserts `[7]` already works there. Cluster variants live in `functional_v5_cluster` |
 | Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) / `issue582_small_keepalive_deadline_v5` (issue #582: the v5 server-side keep-alive timer for KA < 6 s also closes within 1.5 x KA) |
 | Message lifecycle (issue #513) | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] — FIXED, now PASSing (the outgoing Message Expiry Interval is decremented by the time spent in the retain store); `message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] — FIXED, now PASSing (an `UnComplete` exchange is no longer deleted by Message Expiry); `oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] — FIXED, now PASSing; see the note below |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable` (executed in the `functional_v5@retain-disabled` sub-suite) |
@@ -499,15 +501,26 @@ and boundary scenarios:
 > fails. `topic_alias_v5_zero` still PASSes (the broker does refuse alias 0,
 > promptly), and `over_max` PASSes now that the maximum is enforced.
 
-### `functional_v5_cluster` (1 case) — two-node cluster end-to-end reproduction
+### `functional_v5_cluster` (5 cases) — cluster end-to-end reproductions
 
 | Case | Description |
 |------|-------------|
 | `qos2_pubrel_resume_collision_cluster` | Cluster-path end-to-end reproduction of the packet-id collision: remote delivery is not `mark_forwarded` on the receiving node, so a stored message loaded during cross-node session resume races with owed PUBREL re-sends |
+| `issue594_publish_sub_id_cluster_broadcast_v5` | Issue #594 against a two-node `rmqtt-cluster-broadcast` cluster (`configs/cluster-broadcast-sled/`, MQTT 1886/1887): subscribers on node 1, publisher on node 2; control PUBLISH (no property) then the PUBLISH carrying Subscription Identifier 5 must be refused with DISCONNECT 0x82 and delivered to nobody |
+| `issue594_publish_sub_id_cluster_raft_v5` | Same as above against a three-node `rmqtt-cluster-raft` cluster (`configs/cluster-raft-sled/`, MQTT 1888/1889/1890; waits for leader election/convergence before the control phase) |
+| `retain_sub_id_cluster_broadcast_v5` | Retained-on-subscribe Subscription Identifier (follow-up to #594) against a two-node `rmqtt-cluster-broadcast` cluster: retained PUBLISH stored on node 2, S1/S2 subscribe on node 1; S2 (identifier 7) must receive the retained message with `[7]` [MQTT-3.3.4-3], live control stays `[7]` |
+| `retain_sub_id_cluster_raft_v5` | Same as above against a three-node `rmqtt-cluster-raft` cluster |
 
 The test owns the two nodes: an address that already accepts TCP connections is
 **reused** (the original manual two-terminal flow), a missing one is **spawned**
-from `configs/pubrel-collision-cluster/node{N}/` and killed on exit. The suite is
+from `configs/pubrel-collision-cluster/node{N}/` and killed on exit. The two
+issue #594 cases always spawn their own nodes — `configs/cluster-broadcast-sled/node{1,2}/`
+(MQTT 1886/1887) and `configs/cluster-raft-sled/node{1,2,3}/` (MQTT 1888/1889/1890) —
+kill them on exit, and write `target/cluster-issue594-{broadcast,raft}-node{N}.log`. The two
+retain Subscription Identifier cases copy the broadcast / raft fixture node configs into
+`target/retain-subid-cluster/<cluster>/nodeN/rmqtt.toml` with `rmqtt-retainer` added to
+`plugins.default_startups` (the shared fixtures do not start the retainer plugin) and write
+`target/cluster-retain-subid-{broadcast,raft}-node{N}.log`. The suite is
 never part of the default full run (so it cannot break the single-node suites),
 and it must run with `--no-broker`:
 
