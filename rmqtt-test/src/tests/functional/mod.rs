@@ -42,6 +42,7 @@ pub mod issue575_stray_puback_v5;
 pub mod issue582_small_keepalive_window;
 pub mod issue585_disconnect_sei0_takeover;
 pub mod issue586_takeover_will_delay;
+pub mod issue596_max_packet_size_boundary;
 pub mod keepalive;
 pub mod keepalive_v3;
 pub mod kick_takeover_race;

@@ -275,7 +275,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 
-### functional_v5（148 个用例）— MQTT 5.0
+### functional_v5（150 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -291,7 +291,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 保留处理 | `retain_handling_new_v5` / `retain_handling_no_at_subscribe_v5` / `retain_as_published_v5` |
 | 消息过期 | `publication_expiry_v5` / `message_expiry_v5_forwarded` / `message_expiry_v5_queued_drop` |
 | 遗嘱 | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` |
-| 报文大小 / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `server_keepalive_v5` |
+| 报文大小 / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `issue596_publish_at_max_packet_size_v5` / `issue596_publish_at_max_packet_size_hdr3_v5`（issue #596：Maximum Packet Size 约束的是整包总长，因此转发 PUBLISH 恰等于上限、或按固定头长度低 1~3 字节时必须投递而非丢弃；两条用例都会用 calibration 实测转发开销，并断言 M+1 仍被丢弃）/ `server_keepalive_v5` |
 | 请求/响应与属性 | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | 订阅选项 | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
 | 保留消息 | `retain_v5_store_and_deliver` / `retain_v5_empty_payload_deletes` / `retain_v5_overwrite` / `retain_v5_live_message_not_retained` / `retain_v5_will` |
@@ -317,7 +317,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 148 个用例：默认配置组运行其中 122 个，其余 26 个因需要不同的
+> functional_v5 共 150 个用例：默认配置组运行其中 124 个，其余 26 个因需要不同的
 > broker 配置，构建时按配置拆分为 14 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
@@ -329,7 +329,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue-acl-placeholder-user`（1）与
 > `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）。
 > 全量 `--suites functional_v5` 的汇总为
-> `Total: 148 | Passed: 137 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 150 | Passed: 139 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > —— 两个裸失败是未修复 issue #585 / #586 的缺陷臂
 > （`issue585_disconnect_sei0_open_tcp_takeover_v5`、
 > `issue586_takeover_will_delay_suppressed_v5`，其控制臂均通过）；15 个占位符复现

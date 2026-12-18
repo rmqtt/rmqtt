@@ -1122,6 +1122,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
+    use tests::functional::issue596_max_packet_size_boundary::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -1459,6 +1460,14 @@ fn build_functional_v5_suite() -> TestSuite {
     // not complete the QoS 2 exchange or replenish the Receive Maximum quota.
     suite.add(Issue575StrayPubackNoAckControlV5Test);
     suite.add(Issue575StrayPubackDoesNotCompleteQos2V5Test);
+    // Issue #596: [MQTT-3.1.2-24] Maximum Packet Size bounds the total packet
+    // size (fixed header + Remaining Length). A forwarded PUBLISH of exactly
+    // the client's limit (or 1-3 bytes below it) is currently discarded as too
+    // large. The two cases exercise a 2-byte fixed header (M=100) and a 3-byte
+    // fixed header (M=200) boundary, each with a calibration control and a
+    // sentinel positive control.
+    suite.add(Issue596MaxPacketSizeBoundaryV5Test);
+    suite.add(Issue596MaxPacketSizeBoundaryHdr3V5Test);
     suite
 }
 
