@@ -584,6 +584,8 @@ fn build_functional_v311_suite() -> TestSuite {
     // QoS 2 exactly-once conformance (GitHub issue #456, MQTT 3.1.1)
     suite.add(Qos2ReplayedPublishDedupV311Test);
     suite.add(Qos2PubrelResendOnResumeV311Test);
+    // Issue #595: inbound QoS 2 retransmission after the publisher resumes
+    suite.add(Qos2PublishResendOnResumeDedupV311Test);
     // --- MQTT v3.1.1 spec coverage additions ---
     // CONNECT negative / boundary
     suite.add(ConnectV311SessionPresentFreshTest);
@@ -1134,6 +1136,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::publish_properties_passthrough_v5::*;
     use tests::functional::pubsub_v5::*;
     use tests::functional::qos2_conformance::*;
+    use tests::functional::qos2_conformance_storage::*;
     use tests::functional::qos2_pubrel_resume_collision::*;
     use tests::functional::qos_downgrade_v5::*;
     use tests::functional::reason_code_v5::*;
@@ -1144,6 +1147,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::retain_v5::*;
     use tests::functional::server_disconnect_v5::*;
     use tests::functional::server_keepalive_v5::*;
+    use tests::functional::session_storage_clean_start_v5::*;
     use tests::functional::session_v5::*;
     use tests::functional::shared_subscription::*;
     use tests::functional::subscribe_identifiers_v5::*;
@@ -1239,6 +1243,14 @@ fn build_functional_v5_suite() -> TestSuite {
     // QoS 2 exactly-once conformance (GitHub issue #456)
     suite.add(Qos2ReplayedPublishDedupTest);
     suite.add(Qos2PubrelResendOnResumeTest);
+    // Issue #595: inbound QoS 2 retransmission after the publisher resumes
+    suite.add(Qos2PublishResendOnResumeDedupTest);
+    // Issue #595 through rmqtt-session-storage: the same retransmission after
+    // the broker is restarted and the session is rebuilt from sled.
+    suite.add(Qos2PublishResendAfterRestartDedupStorageTest);
+    // MQTT 5.0 §3.1.2.11.2 + rmqtt-session-storage: a session created with
+    // Clean Start 1 and SEI > 0 is persistent and must survive a broker restart.
+    suite.add(SessionStorageCleanStart1PersistentSessionTest);
     // PUBREL resume packet-id collision (designs/pubrel-resume-inflight-id-collision.md)
     suite.add(Qos2PubrelResumeCollisionTest);
     // --- MQTT v5.0 spec coverage additions ---
@@ -1526,6 +1538,7 @@ fn build_chaos_suite(iterations: usize) -> TestSuite {
     use tests::chaos::packet_loss::*;
     use tests::chaos::restart::*;
     use tests::functional::cluster_session_restart::*;
+    use tests::functional::qos2_conformance_cluster::*;
     use tests::functional::security_session_takeover_cluster::*;
     use tests::functional::session_restart_stress::*;
     use tests::functional::session_storage_expired_cleanup::*;
@@ -1546,6 +1559,9 @@ fn build_chaos_suite(iterations: usize) -> TestSuite {
     // cross-node takeover can only be refused through the kick's `OfflineInfo`
     // (B2), because `entry.session()` is `None` for a remote session.
     suite.add(SecuritySessionTakeoverClusterB2V311Test);
+    // Issue #595 via cross-node session takeover: the inbound QoS 2 Packet
+    // Identifier must travel in `OfflineInfo` over the cluster link.
+    suite.add(Qos2PublishResendOnResumeDedupClusterTest);
     // Whole-cluster restart variants (all nodes stopped, then brought back
     // up in order): broadcast and raft.
     suite.add(ClusterWholeRestartSessionRoutingBroadcastTest);

@@ -471,3 +471,128 @@ impl TestCase for Qos2BrokerToClientNoPubrecV311Test {
         Duration::from_secs(30)
     }
 }
+
+/// GitHub issue #595 [MQTT-4.3.3-10]: a QoS 2 PUBLISH retransmitted after the
+/// *publisher* resumes its session (Clean Session 0) is delivered to the
+/// subscriber a second time.
+///
+/// The inbound QoS 2 Packet Identifier (the message has been delivered onward
+/// and the exchange awaits PUBREL) is part of the session state. The publisher
+/// drops its TCP connection without sending PUBREL, reconnects with Clean
+/// Session 0 (Session Present = 1) and resends the QoS 2 PUBLISH with DUP=1
+/// and the original Packet Identifier. The broker MUST acknowledge the
+/// retransmission with PUBREC and MUST NOT deliver the message onward again
+/// [MQTT-4.3.3-10] [MQTT-4.4.0-1].
+pub struct Qos2PublishResendOnResumeDedupV311Test;
+
+impl TestCase for Qos2PublishResendOnResumeDedupV311Test {
+    fn name(&self) -> &str {
+        "qos2_publish_resend_on_resume_dedup_v311"
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let start = Instant::now();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let result = rt.block_on(async {
+            let uid = uuid::Uuid::new_v4().simple().to_string();
+            let topic = format!("issue595/resume/{uid}");
+            let payload = format!("RESUME-DEDUP-{uid}");
+            let sub_cid = format!("qos2-sub-{uid}");
+            let pub_cid = format!("qos2-pub-{uid}");
+            let pid = NonZeroU16::new(11).expect("11 is non-zero");
+
+            // Subscriber with a QoS 2 subscription (auto PUBREC/PUBCOMP, so
+            // the broker -> subscriber exchange completes normally).
+            let mut subscriber =
+                MqttV311Client::connect(&ctx.config.broker_addr, &sub_cid, ctx.config.connect_timeout)
+                    .await?;
+            subscriber.subscribe(&topic, QoSTest::ExactlyOnce).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            // Phase 1: publisher with a persistent session (Clean Session 0)
+            // sends a QoS 2 PUBLISH, then drops the connection without
+            // completing the exchange (no PUBREL).
+            let publisher = MqttV311Client::connect_with_options(
+                &ctx.config.broker_addr,
+                &pub_cid,
+                ctx.config.connect_timeout,
+                false, // clean_session = false (persistent session)
+                60,
+                None,
+                None,
+                None,
+            )
+            .await?;
+            publisher
+                .publish_with_packet_id(&topic, payload.as_bytes(), QoSTest::ExactlyOnce, false, false, pid)
+                .await?;
+
+            // First (and only expected) delivery.
+            let first = subscriber
+                .recv_message_timeout(Duration::from_secs(5))
+                .await
+                .ok_or_else(|| anyhow::anyhow!("no QoS 2 PUBLISH delivered before the drop"))?;
+            if first.payload.as_ref() != payload.as_bytes() {
+                return Err(anyhow::anyhow!("unexpected payload on first delivery: {:?}", first.payload));
+            }
+
+            // Let the broker register the inbound QoS 2 exchange and send
+            // PUBREC, then drop the connection without sending PUBREL.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = publisher.abort_connection().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+
+            // Phase 2: reconnect with Clean Session 0 and resend the QoS 2
+            // PUBLISH with the same Packet Identifier (DUP=1) [MQTT-4.4.0-1].
+            let resumed = MqttV311Client::connect_with_options(
+                &ctx.config.broker_addr,
+                &pub_cid,
+                ctx.config.connect_timeout,
+                false, // clean_session = false
+                60,
+                None,
+                None,
+                None,
+            )
+            .await?;
+            if !resumed.connack().session_present {
+                return Err(anyhow::anyhow!(
+                    "session not resumed (session_present=0), expected a persistent session"
+                ));
+            }
+
+            resumed
+                .publish_with_packet_id(&topic, payload.as_bytes(), QoSTest::ExactlyOnce, false, true, pid)
+                .await?;
+            // Give the broker time to answer PUBREC, then finish the exchange.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            resumed.send_pubrel(pid).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // The retransmission MUST NOT be delivered to the subscriber a
+            // second time [MQTT-4.3.3-10].
+            let second = subscriber.recv_message_timeout(Duration::from_millis(500)).await;
+            let _ = resumed.disconnect().await;
+            let _ = subscriber.disconnect().await;
+
+            if let Some(m) = second {
+                return Err(anyhow::anyhow!(
+                    "QoS 2 PUBLISH retransmitted after session resume was delivered a second time \
+                     (payload {:?}) [MQTT-4.3.3-10]",
+                    m.payload
+                ));
+            }
+            Ok(())
+        });
+
+        match result {
+            Ok(()) => TestResult::passed(self.name(), "functional_v311", start.elapsed()),
+            Err(e) => TestResult::failed(self.name(), "functional_v311", start.elapsed(), e.to_string()),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(20)
+    }
+}

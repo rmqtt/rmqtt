@@ -450,6 +450,27 @@ impl InInflight {
             false
         }
     }
+
+    /// Snapshot of the tracked Packet Identifiers, for session state transfer
+    /// and persistence.
+    #[inline]
+    pub(crate) fn pids(&self) -> Vec<u16> {
+        self.cached.iter().map(|pid| pid.get()).collect()
+    }
+
+    /// Restore tracked Packet Identifiers from resumed session state.
+    ///
+    /// Does not enforce `max_inflight`: these exchanges were already accepted
+    /// before the resume and must stay tracked until PUBREL [MQTT-4.3.3-10].
+    #[inline]
+    pub(crate) fn restore(&mut self, pids: &[u16]) {
+        for pid in pids.iter().copied().filter_map(NonZeroU16::new) {
+            if self.cached.insert(pid) {
+                #[cfg(feature = "stats")]
+                self.scx.stats.in_inflights.inc();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
