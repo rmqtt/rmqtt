@@ -444,6 +444,15 @@ impl MqttV311Client {
         Ok(())
     }
 
+    /// Manually acknowledge an incoming QoS 1 PUBLISH (broker -> client).
+    ///
+    /// Used by tests that need to send a QoS 1 PUBACK with a chosen packet id,
+    /// e.g. a stray PUBACK that must not complete an in-flight QoS 2 exchange.
+    pub async fn send_puback(&self, packet_id: NonZeroU16) -> Result<()> {
+        self.writer.lock().await.send_packet(&PacketV3::PublishAck { packet_id }).await?;
+        Ok(())
+    }
+
     /// Enable/disable the automatic PUBCOMP sent in reply to an incoming PUBREL.
     ///
     /// Disabling allows tests to leave a QoS 2 exchange incomplete (the broker

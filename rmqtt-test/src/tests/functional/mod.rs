@@ -37,6 +37,8 @@ pub mod issue558_restore_shared_v5;
 pub mod issue558_shared_revocation_v5;
 pub mod issue573_sei0_takeover;
 pub mod issue574_negative_pubrec_v5;
+pub mod issue575_stray_puback_v311;
+pub mod issue575_stray_puback_v5;
 pub mod issue582_small_keepalive_window;
 pub mod issue585_disconnect_sei0_takeover;
 pub mod issue586_takeover_will_delay;

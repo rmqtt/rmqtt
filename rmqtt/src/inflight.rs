@@ -293,6 +293,26 @@ impl OutInflight {
         }
     }
 
+    /// Remove the entry only if it is still in the given QoS flow state.
+    ///
+    /// Used to gate acknowledgements by packet type so a stray ack cannot
+    /// complete a different QoS exchange sharing the same Packet Identifier:
+    /// a PUBACK may complete only a QoS 1 entry (`UnAck`), a PUBCOMP only a
+    /// QoS 2 entry that already passed PUBREC (`UnComplete`). Returns `None`
+    /// without touching the entry when the status does not match.
+    #[inline]
+    pub fn remove_if_status(
+        &mut self,
+        packet_id: &PacketId,
+        status: MomentStatus,
+    ) -> Option<OutInflightMessage> {
+        if self.queues.get(packet_id).is_some_and(|m| m.status == status) {
+            self.remove(packet_id)
+        } else {
+            None
+        }
+    }
+
     #[inline]
     pub fn update_status(&mut self, packet_id: &PacketId, s: MomentStatus) {
         if let Some(m) = self.queues.get_mut(packet_id) {

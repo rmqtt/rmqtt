@@ -274,13 +274,13 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (174 cases) — MQTT 3.1.1
+### `functional_v311` (176 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
 | Connect | `connect_v311` / `empty_client_id` / `multiple_connections` / `session_present_fresh` / `wrong_protocol_name` / `unsupported_level` / `reserved_flag` / `second_connect` [MQTT-3.1.0-2] / `long_client_id` / `client_id_65535` / `assigned_client_id` / `invalid_utf8_client_id` / `invalid_utf8_username` / `invalid_utf8_will_topic` / `username_flag_mismatch` / `password_flag_mismatch` / `will_flag_zero_but_qos_set` / `will_qos3` / `will_not_fire_on_rejected_connect` |
 | Pub/Sub | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
-| QoS 2 / resume | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` |
+| QoS 2 / resume | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` / `issue575_stray_puback_resume_control_v311` / `issue575_stray_puback_does_not_complete_qos2_v311` (issue #575: a stray QoS 1 PUBACK must not complete an in-flight QoS 2 exchange; the resumed session still resends the unacknowledged QoS 2 PUBLISH with DUP=1 and its original packet id) |
 | Retained | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | Last Will | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
 | Keep alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` / `issue582_small_keepalive_deadline_v311` / `issue582_odd_keepalive_not_closed_early_v311` (issue #582: silent connections with KA < 6 s close within `[1.5 x KA, ceil(1.5 x KA) + slack]`, and odd KA values never close before the 1.5 x bound) |
@@ -302,7 +302,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (146 cases) — MQTT 5.0
+### `functional_v5` (148 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -322,7 +322,7 @@ and boundary scenarios:
 | Request/Response & properties | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | Subscription options | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
 | Retained | `retain_v5_store_and_deliver` / `retain_v5_empty_payload_deletes` / `retain_v5_overwrite` / `retain_v5_live_message_not_retained` / `retain_v5_will` |
-| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` / `issue574_pubrec_below_0x80_control_v5` / `issue574_negative_pubrec_no_pubrel_v5` [MQTT-4.3.3-4/9, MQTT-4.4.0-2] / `issue574_negative_pubrec_releases_inflight_v5` (issue #574: a PUBREC >= 0x80 completes the exchange — no PUBREL, and the out_inflight slot is released; 0x00 / 0x10 still yield PUBREL) |
+| QoS 2 | `qos2_replayed_publish_dedup` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume` [MQTT-4.4.0-1] / `qos2_pubrel_resume_collision` / `issue574_pubrec_below_0x80_control_v5` / `issue574_negative_pubrec_no_pubrel_v5` [MQTT-4.3.3-4/9, MQTT-4.4.0-2] / `issue574_negative_pubrec_releases_inflight_v5` (issue #574: a PUBREC >= 0x80 completes the exchange — no PUBREL, and the out_inflight slot is released; 0x00 / 0x10 still yield PUBREL) / `issue575_stray_puback_no_ack_control_v5` / `issue575_stray_puback_does_not_complete_qos2_v5` (issue #575: a stray QoS 1 PUBACK for an in-flight QoS 2 PUBLISH must not complete the exchange or replenish the Receive Maximum quota) |
 | Wildcard | `wildcard_v5_case_sensitive` / `wildcard_v5_leading_slash` |
 | Reason codes (MAY-level) | `reason_code_v5_puback_no_matching_subscribers` / `reason_code_v5_unsuback_no_subscription` — assert a legal reason code (0x00 or 0x10 / 0x11) |
 | Response/Problem Information (info) | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` — record-type observations, never failures |
@@ -346,7 +346,7 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 146 cases: the default-config group runs 120 of them and
+> `functional_v5` totals 148 cases: the default-config group runs 122 of them and
 > the other 26 need a different broker config, so they are split into fourteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
@@ -361,7 +361,7 @@ and boundary scenarios:
 > `functional_v5@issue-session-takeover` (3) (the security-report
 > reproductions described below).
 > A full `--suites functional_v5` run reports
-> `Total: 146 | Passed: 135 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 148 | Passed: 137 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > — the two bare failures are the defect arms of open issues #585 and #586
 > (`issue585_disconnect_sei0_open_tcp_takeover_v5`,
 > `issue586_takeover_will_delay_suppressed_v5`; their control arms pass); the
