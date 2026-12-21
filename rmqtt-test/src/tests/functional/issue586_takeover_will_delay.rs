@@ -1,23 +1,30 @@
-//! GitHub issue #586 — MQTT 5.0: Clean Start=0 takeover publishes the old
-//! SEI=0 session's delayed Will Message immediately.
+//! GitHub issue #586 — MQTT 5.0: Clean Start=0 takeover of an SEI=0 session
+//! publishes the old Session's delayed Will Message immediately.
 //!
-//! ## The defect
+//! ## Resolution: the broker is right, the original report is not
 //!
-//! A live connection with `Session Expiry Interval = 0` and a Will Message
-//! with a non-zero `Will Delay Interval` is taken over by a new connection
-//! with `Clean Start = 0`. Per MQTT 5.0 section 3.1.3.2.2 a new Network
-//! Connection opened before the Will Delay Interval has passed means the
-//! Server MUST NOT send the Will Message ([MQTT-3.1.3-9]); the section's
-//! non-normative note states on takeover the existing connection's Will is
-//! published **unless** the new connection sets `Clean Start = 0` **and**
-//! the Will Delay Interval is greater than 0.
+//! The report read the section 3.1.3.2.2 non-normative note as "suppress the
+//! old Will whenever the new connection uses Clean Start=0 and Will Delay is
+//! greater than 0". Section 3.1.4's non-normative note is explicit about the
+//! existing connection's Session Expiry Interval:
 //!
-//! Today the old session's `SEI = 0` makes `clean_session()` true, so
-//! `last_will_enable` computes `session_present = false` and `run()` takes
-//! the `clean_session || will_delay_interval.is_none()` branch, publishing
-//! the Will immediately instead of suppressing it.
+//! > If the Session Expiry Interval of the existing Network Connection is 0,
+//! > or the new Network Connection has Clean Start set to 1 then if the
+//! > existing Network Connection has a Will Message it will be sent because
+//! > the original Session is ended on the takeover.
 //!
-//! Controls:
+//! [MQTT-3.1.2-8] makes the Will due once the Network Connection is closed and
+//! "either the Will Delay Interval has elapsed or the Session ends, whichever
+//! happens first", and [MQTT-3.1.3-9] only cancels the Will for a new
+//! connection made *to this Session*. An SEI=0 Session ends when its Network
+//! Connection closes, so the Clean Start=0 connection does not resume it (the
+//! CONNACK carries Session Present = 0) and the Will is due immediately.
+//!
+//! This case is therefore a positive control, not a defect reproduction.
+//!
+//! Positive controls (all expect the Will to be published):
+//! * Old SEI=0 + Will Delay = 2s + Clean Start=0 takeover -> Will published
+//!   immediately, before the 2s delay, because the old Session ends.
 //! * Will Delay Interval absent/0 + Clean Start=0 takeover -> Will IS
 //!   published (published when the connection closes).
 //! * Will Delay Interval = 2s + Clean Start=1 takeover -> Will IS published
@@ -109,14 +116,16 @@ async fn watch_topic(addr: &str, topic: &str, timeout: Duration) -> anyhow::Resu
     Ok(watcher)
 }
 
-/// Defect arm (issue #586): old c1 has `SEI = 0` and Will Delay = 2s; a new
-/// connection with `Clean Start = 0` takes over. The old Will must not be
-/// published, not even after the delay window elapses.
-pub struct Issue586TakeoverWillDelaySuppressedV5Test;
+/// Positive control (issue #586): old c1 has `SEI = 0` and Will Delay = 2s;
+/// a new connection with `Clean Start = 0` takes over. The old Session ends
+/// with its Network Connection, so the Will is published immediately on
+/// takeover, before the 2s Will Delay Interval elapses (MQTT 5.0 3.1.4
+/// non-normative note / [MQTT-3.1.2-8]).
+pub struct Issue586TakeoverOldSei0DelayedWillPublishedControlV5Test;
 
-impl TestCase for Issue586TakeoverWillDelaySuppressedV5Test {
+impl TestCase for Issue586TakeoverOldSei0DelayedWillPublishedControlV5Test {
     fn name(&self) -> &str {
-        "issue586_takeover_will_delay_suppressed_v5"
+        "issue586_takeover_old_sei0_delayed_will_published_control_v5"
     }
 
     fn execute(&self, ctx: &mut TestContext) -> TestResult {
@@ -126,7 +135,7 @@ impl TestCase for Issue586TakeoverWillDelaySuppressedV5Test {
         let timeout = ctx.config.connect_timeout;
 
         let result: anyhow::Result<()> = rt.block_on(async {
-            let cid = unique("issue586-suppressed");
+            let cid = unique("issue586-sei0");
             let will_topic = format!("issue586/{}/will", uuid::Uuid::new_v4().simple());
             let payload = b"issue586-delayed-will";
 
@@ -136,30 +145,32 @@ impl TestCase for Issue586TakeoverWillDelaySuppressedV5Test {
             let old = connect_with_will(&addr, &cid, &will_topic, payload, Some(2), timeout).await?;
             tokio::time::sleep(Duration::from_millis(200)).await;
 
-            // Clean Start=0 takeover.
+            // Clean Start=0 takeover. The old SEI=0 session ends when its
+            // Network Connection is closed by the takeover, so the CONNACK
+            // must report Session Present = 0.
             let c2 = connect_v5(&addr, &cid, false, Some(60), timeout).await?;
             let sp2 = c2.connack().session_present;
             if sp2 {
                 bail!("control: clean Start=0 takeover of a SEI=0 session answered session_present=1");
             }
 
-            // Watch past the whole Will Delay Interval: the suppressed Will
-            // must never be sent.
-            let got = watcher.recv_message_timeout(Duration::from_millis(2600)).await;
+            // The Will is due because the old Session ends on takeover, well
+            // before the 2s Will Delay Interval elapses.
+            let got = watcher.recv_message_timeout(Duration::from_millis(1500)).await;
 
             let _ = old.disconnect().await;
             let _ = c2.disconnect().await;
             let _ = watcher.disconnect().await;
 
-            if let Some(m) = got {
-                bail!(
-                    "Clean Start=0 takeover published the old SEI=0 session's delayed Will \
-                     ({:?} on {will_topic}) despite Will Delay Interval = 2s \
-                     ([MQTT-3.1.3-9] / section 3.1.3.2.2 note)",
-                    m.payload
-                );
+            match got {
+                Some(m) if m.payload.as_ref() == payload => Ok(()),
+                Some(m) => bail!("control: unexpected Will payload {:?}", m.payload),
+                None => bail!(
+                    "positive control: SEI=0 + Will Delay = 2s + Clean Start=0 takeover did not \
+                     publish the old Will within 1.5s; the Session ends on takeover so the Will \
+                     is due immediately (MQTT 5.0 3.1.4 non-normative note / [MQTT-3.1.2-8])"
+                ),
             }
-            Ok(())
         });
 
         match result {

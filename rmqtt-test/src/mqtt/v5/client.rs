@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 use std::num::{NonZeroU16, NonZeroU32};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +83,9 @@ type UnsubAckWaiters = Arc<Mutex<HashMap<u16, oneshot::Sender<Result<Vec<Unsubsc
 pub struct MqttV5Client {
     writer: Arc<Mutex<TcpTransportV5Writer>>,
     connected: Arc<AtomicBool>,
+    /// Reason Code of the DISCONNECT packet received from the broker, or
+    /// `None` until one arrives (sentinel `0xFF`, not a valid reason code).
+    disconnect_reason: Arc<AtomicU8>,
     packet_id_counter: PacketIdCounter,
 
     /// Incoming publish receiver
@@ -157,6 +160,7 @@ impl MqttV5Client {
         let (mut reader, writer) = tcp_v5::connect(broker_addr, connect_timeout).await?;
         let writer = Arc::new(Mutex::new(writer));
         let connected = Arc::new(AtomicBool::new(true));
+        let disconnect_reason = Arc::new(AtomicU8::new(0xFF));
 
         let (message_tx, message_rx) = mpsc::unbounded_channel();
         let (puback_tx, puback_rx) = mpsc::unbounded_channel();
@@ -220,6 +224,7 @@ impl MqttV5Client {
         {
             let writer = writer.clone();
             let connected = connected.clone();
+            let disconnect_reason = disconnect_reason.clone();
             let suback_waiters = suback_waiters.clone();
             let unsuback_waiters = unsuback_waiters.clone();
             let auto_pubcomp = auto_pubcomp.clone();
@@ -381,6 +386,7 @@ impl MqttV5Client {
                         // DISCONNECT
                         PacketV5::Disconnect(d) => {
                             eprintln!("Received DISCONNECT from broker, reason: {:?}", d.reason_code);
+                            disconnect_reason.store(d.reason_code as u8, Ordering::Relaxed);
                             connected.store(false, Ordering::Relaxed);
                             // Resolve all pending ack waiters with an error so
                             // callers fail fast instead of waiting for their
@@ -417,6 +423,7 @@ impl MqttV5Client {
         Ok(Self {
             writer,
             connected,
+            disconnect_reason,
             packet_id_counter: PacketIdCounter::new(),
             message_rx,
             suback_waiters,
@@ -439,6 +446,14 @@ impl MqttV5Client {
     /// Check connected
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
+    }
+
+    /// Reason Code of the DISCONNECT packet the broker sent, once received.
+    /// `None` while no DISCONNECT has arrived (e.g. when the peer just closed
+    /// the transport).
+    pub fn last_disconnect_reason(&self) -> Option<u8> {
+        let v = self.disconnect_reason.load(Ordering::Relaxed);
+        (v != 0xFF).then_some(v)
     }
 
     /// Publish a message with QoS and retain flag
