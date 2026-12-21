@@ -178,12 +178,25 @@ fn raw_v5_subscribe_qos1(
     Ok(())
 }
 
+/// Send `DISCONNECT rc=0x00` with an optional `Session Expiry Interval`
+/// property (`None` = property absent), keeping the TCP socket open.
+fn raw_v5_disconnect(stream: &mut TcpStream, sei: Option<u32>) -> anyhow::Result<()> {
+    let mut body = vec![0x00];
+    match sei {
+        Some(secs) => {
+            body.push(0x05);
+            body.push(0x11);
+            body.extend_from_slice(&secs.to_be_bytes());
+        }
+        None => body.push(0x00),
+    }
+    raw_write_packet(stream, 0xE0, &body)
+}
+
 /// Send `DISCONNECT rc=0x00` with `Session Expiry Interval = 0`, keeping the
 /// TCP socket open.
 fn raw_v5_disconnect_sei0(stream: &mut TcpStream) -> anyhow::Result<()> {
-    // Reason Code 0x00, properties: Session Expiry Interval (0x11) = 0.
-    let body = [0x00, 0x05, 0x11, 0x00, 0x00, 0x00, 0x00];
-    raw_write_packet(stream, 0xE0, &body)
+    raw_v5_disconnect(stream, Some(0))
 }
 
 async fn connect_v5(
@@ -324,6 +337,114 @@ impl TestCase for Issue585DisconnectSei0ClosedTcpControlV5Test {
             })
         })();
 
+        match result {
+            Ok(()) => TestResult::passed(self.name(), SUITE_V5, start.elapsed()),
+            Err(e) => TestResult::failed(self.name(), SUITE_V5, start.elapsed(), e.to_string()),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(20)
+    }
+}
+
+/// Shared control arm: c1 connects with `SEI = 60`, subscribes, sends
+/// `DISCONNECT rc=0x00` with the given `Session Expiry Interval` property
+/// (`None` = property absent) and keeps TCP open. The effective SEI stays
+/// positive, so a `Clean Start = 0` takeover must still answer
+/// `Session Present = 1` and deliver a probe on the inherited subscription.
+fn run_resume_control(
+    addr: &str,
+    connect_timeout: Duration,
+    cid_prefix: &str,
+    disconnect_sei: Option<u32>,
+) -> anyhow::Result<()> {
+    let cid = unique(cid_prefix);
+    let topic = format!("issue585/{}/probe", uuid::Uuid::new_v4().simple());
+
+    let (mut raw_c1, sp1) = raw_v5_connect(addr, &cid, connect_timeout)?;
+    if sp1 {
+        bail!("control: fresh connection answered session_present=1");
+    }
+    raw_v5_subscribe_qos1(&mut raw_c1, &topic, connect_timeout)?;
+    std::thread::sleep(Duration::from_millis(100));
+
+    raw_v5_disconnect(&mut raw_c1, disconnect_sei)?;
+    std::thread::sleep(Duration::from_millis(300));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let outcome: anyhow::Result<()> = rt.block_on(async {
+        let mut c2 = connect_v5(addr, &cid, false, Some(60), connect_timeout).await?;
+        let sp2 = c2.connack().session_present;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let publisher =
+            connect_v5(addr, &unique(&format!("{cid_prefix}-pub")), true, None, connect_timeout).await?;
+        publisher.publish(&topic, b"probe", QoS::AtLeastOnce, false).await?;
+        let delivered = c2.recv_message_timeout(Duration::from_millis(800)).await.is_some();
+
+        let _ = c2.disconnect().await;
+        let _ = publisher.disconnect().await;
+
+        if !sp2 || !delivered {
+            bail!(
+                "DISCONNECT whose effective Session Expiry Interval stays > 0 must keep the \
+                 session resumable: got session_present={sp2}, probe_delivered={delivered}"
+            );
+        }
+        Ok(())
+    });
+
+    let _ = raw_c1.shutdown(Shutdown::Both);
+    outcome
+}
+
+/// Positive control: the DISCONNECT carries no `Session Expiry Interval`, so
+/// the CONNECT-time `SEI = 60` still applies and the takeover must resume.
+pub struct Issue585DisconnectSeiAbsentTakeoverResumesControlV5Test;
+
+impl TestCase for Issue585DisconnectSeiAbsentTakeoverResumesControlV5Test {
+    fn name(&self) -> &str {
+        "issue585_disconnect_sei_absent_takeover_resumes_control_v5"
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let start = Instant::now();
+        let result = run_resume_control(
+            &ctx.config.broker_addr,
+            ctx.config.connect_timeout,
+            "issue585-sei-absent",
+            None,
+        );
+        match result {
+            Ok(()) => TestResult::passed(self.name(), SUITE_V5, start.elapsed()),
+            Err(e) => TestResult::failed(self.name(), SUITE_V5, start.elapsed(), e.to_string()),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(20)
+    }
+}
+
+/// Positive control: the DISCONNECT overrides the CONNECT-time `SEI = 60` with
+/// `SEI = 120` (legal non-zero override, section 3.14.2.2.2); the session
+/// stays resumable and the takeover must answer `Session Present = 1`.
+pub struct Issue585DisconnectSei120TakeoverResumesControlV5Test;
+
+impl TestCase for Issue585DisconnectSei120TakeoverResumesControlV5Test {
+    fn name(&self) -> &str {
+        "issue585_disconnect_sei120_takeover_resumes_control_v5"
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let start = Instant::now();
+        let result = run_resume_control(
+            &ctx.config.broker_addr,
+            ctx.config.connect_timeout,
+            "issue585-sei-120",
+            Some(120),
+        );
         match result {
             Ok(()) => TestResult::passed(self.name(), SUITE_V5, start.elapsed()),
             Err(e) => TestResult::failed(self.name(), SUITE_V5, start.elapsed(), e.to_string()),
