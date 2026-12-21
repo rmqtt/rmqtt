@@ -275,7 +275,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 
-### functional_v5（161 个用例）— MQTT 5.0
+### functional_v5（167 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -301,6 +301,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 响应/问题信息（info） | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` —— 记录型观察，不计成败 |
 | 协议错误 | `protocol_error_v5_bad_remaining_length` / `protocol_error_v5_disconnect_bad_flags` / `protocol_error_v5_invalid_utf8_topic` / `protocol_error_v5_publish_dup_on_qos0` / `protocol_error_v5_publish_empty_topic` / `protocol_error_v5_publish_packet_id_zero` / `protocol_error_v5_publish_qos3` / `protocol_error_v5_reserved_packet_type` / `protocol_error_v5_retain_handling_3` / `protocol_error_v5_sub_id_zero` / `protocol_error_v5_sub_options_reserved_bits` / `protocol_error_v5_subscribe_empty_payload` / `protocol_error_v5_subscribe_packet_id_zero` / `protocol_error_v5_subscribe_qos0_fixed_header` / `protocol_error_v5_subscribe_qos3` / `protocol_error_v5_unsolicited_auth` / `protocol_error_v5_unsubscribe_empty_payload` / `protocol_error_v5_unsubscribe_packet_id_zero` / `protocol_error_v5_unsubscribe_qos0_fixed_header` / `protocol_error_v5_unsubscribe_with_sub_id` / `protocol_error_v5_user_property_bad_utf8` |
 | 断开原因码 | `disconnect_reason_v5` |
+| Issue #588（CONNECT SEI=0 会话上的非法 DISCONNECT 会话过期覆盖） | `issue588_disconnect_nonzero_sei_on_sei0_v5` / `issue588_disconnect_nonzero_sei_on_sei_absent_v5` / `issue588_disconnect_nonzero_sei_reason_0x04_v5` —— 当 CONNECT 的 Session Expiry Interval 为 0（显式写 0 或属性缺省）时，DISCONNECT 携带非 0 Session Expiry Interval（任意 Reason Code、任意非 0 值）属于协议错误（3.14.2.2.2）：broker 必须返回 DISCONNECT 0x82 并关闭连接 [MQTT-4.13.1-1]，且该 SEI=0 会话被丢弃 [MQTT-4.1.0-2]；`issue588_disconnect_nonzero_sei_preserves_will_v5` —— 非法报文不是有效 DISCONNECT，Will 必须照常发布 [MQTT-3.1.2-8]；正控：`issue588_disconnect_explicit_zero_sei_control_v5`（CONNECT SEI=0 + DISCONNECT SEI=0 合法）与 `issue588_connect_sei60_disconnect_sei120_control_v5`（CONNECT SEI=60 下非 0 覆盖合法，会话保留且离线消息可投递） |
 | Issue #593（共享订阅上的 No Local） | `issue593_no_local_shared_v5` —— 对 `$share/<group>/<topic>` 设置 No Local = 1 属于协议错误 [MQTT-3.8.3-4]，必须返回 DISCONNECT 0x82 并关闭连接 [MQTT-4.13.1-1]；正控为同一共享 filter 且 No Local = 0、以及普通 filter 且 No Local = 1，二者均应被授予 |
 | Keep Alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option`（仅 Linux，其他平台跳过）/ `issue582_small_keepalive_deadline_v5`（issue #582：KA < 6s 时 v5 服务端保活定时器同样在 1.5 倍 KA 内关闭） |
 | 消息生命周期（issue #513） | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] —— **已修复并转为 PASS**（发出的 `Message Expiry Interval` 会扣除其在保留存储中的停留时间）；`message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] —— **已修复并转为 PASS**（未完成的 QoS 2 交换不再被消息过期删除）；`oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] —— 同一缺陷在「排队投递」与「保留消息」两条路径上的表现，**已修复并转为 PASS**；见下方说明 |
@@ -318,7 +319,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 161 个用例：默认配置组运行其中 135 个，其余 26 个因需要不同的
+> functional_v5 共 167 个用例：默认配置组运行其中 141 个，其余 26 个因需要不同的
 > broker 配置，构建时按配置拆分为 14 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
@@ -330,12 +331,13 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue-acl-placeholder-user`（1）与
 > `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）。
 > 全量 `--suites functional_v5` 的汇总为
-> `Total: 161 | Passed: 151 | Failed: 1 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 167 | Passed: 157 | Failed: 1 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > —— 唯一的裸失败是未修复 issue #585 的缺陷臂
 > （`issue585_disconnect_sei0_open_tcp_takeover_v5`，其控制臂通过）；issue #586 用例
 > （`issue586_takeover_old_sei0_delayed_will_published_control_v5`）已改为正控：
 > 旧 SEI=0 会话在接管理结束，延迟 Will 必须发布（MQTT 5.0 3.1.4 非规范注）；issue #589 的
-> 5 个接管 Will 用例在修复后全部通过；15 个占位符复现
+> 5 个接管 Will 用例在修复后全部通过；issue #588 的 6 个非法 DISCONNECT 会话过期用例在修复后
+> 全部通过；15 个占位符复现
 > 与 3 个接管复现全部通过（见下），`topic_alias_v5_over_max` 也在服务端开始执行自己
 > 广播出去的 Topic Alias Maximum 之后转绿。
 

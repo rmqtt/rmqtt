@@ -1130,6 +1130,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
+    use tests::functional::issue588_disconnect_sei_protocol_error_v5::*;
     use tests::functional::issue589_takeover_will_delay_v5::*;
     use tests::functional::issue593_no_local_shared_v5::*;
     use tests::functional::issue594_publish_sub_id_v5::*;
@@ -1470,6 +1471,17 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(Issue586TakeoverOldSei0DelayedWillPublishedControlV5Test);
     suite.add(Issue586TakeoverWillDelayZeroControlV5Test);
     suite.add(Issue586TakeoverWillDelayCleanStartControlV5Test);
+    // Issue #588: a DISCONNECT carrying a non-zero Session Expiry Interval on
+    // a CONNECT SEI=0 session is a Protocol Error (section 3.14.2.2.2):
+    // DISCONNECT 0x82 + close, the SEI=0 session is discarded, and the Will
+    // (if any) is still published. Controls: explicit DISCONNECT SEI=0 is
+    // valid, and a non-zero override after CONNECT SEI=60 is legal.
+    suite.add(Issue588DisconnectNonzeroSeiOnSei0V5Test);
+    suite.add(Issue588DisconnectNonzeroSeiOnSeiAbsentV5Test);
+    suite.add(Issue588DisconnectNonzeroSeiReason0x04V5Test);
+    suite.add(Issue588DisconnectNonzeroSeiPreservesWillV5Test);
+    suite.add(Issue588DisconnectExplicitZeroSeiControlV5Test);
+    suite.add(Issue588ConnectSei60DisconnectSei120ControlV5Test);
     // Issue #589: takeover of a live SEI=60 session with Will Delay = 0 (or
     // absent) must publish the old Will; only CS=0 + delay>0 suppresses it.
     // Also pins the CS=1 immediate-publish paths (online and offline) and the
