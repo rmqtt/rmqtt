@@ -27,3 +27,4 @@ target/
 
 # Test runtime data (sled) — never commit
 .sled/
+/check.bat

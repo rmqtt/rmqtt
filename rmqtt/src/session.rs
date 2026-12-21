@@ -896,9 +896,9 @@ impl SessionState {
             }
             Packet::V5(v5::Packet::Subscribe(subs)) => {
                 let ack = match self.subscribes_v5(subs).await {
-                    Err(e) => {
-                        log::warn!("{} Subscribe Refused, reason: {e}", self.id);
-                        return Err(Reason::SubscribeFailed(Some(e.to_string().into())));
+                    Err(reason) => {
+                        log::warn!("{} Subscribe Refused, reason: {}", self.id, reason);
+                        return Err(reason);
                     }
                     Ok(ack) => ack,
                 };
@@ -1326,7 +1326,7 @@ impl SessionState {
     }
 
     #[inline]
-    async fn subscribes_v5(&mut self, subs: v5::Subscribe) -> Result<v5::SubscribeAck> {
+    async fn subscribes_v5(&mut self, subs: v5::Subscribe) -> std::result::Result<v5::SubscribeAck, Reason> {
         let shared_subscription = {
             #[cfg(feature = "shared-subscription")]
             {
@@ -1351,22 +1351,39 @@ impl SessionState {
 
         let sub_id = subs.id;
 
-        let mut status: Vec<SubscribeAckReason> = Vec::new();
-
+        // Parse and validate the whole SUBSCRIBE packet before applying any
+        // subscription: a Protocol Error must reject the packet without
+        // leaving earlier filters of the same packet stored in the session.
+        let mut parsed: Vec<Option<Subscribe>> = Vec::with_capacity(subs.topic_filters.len());
         for (topic_filter, opts) in &subs.topic_filters {
             // Parse errors (e.g. malformed shared subscription filters) are per-filter
             // failures and must be reported in the SUBACK (MQTT 5.0 section 3.8.4)
             // instead of aborting the whole subscribe and dropping the connection.
-            let s =
-                match Subscribe::from_v5(topic_filter, opts, shared_subscription, limit_subscription, sub_id)
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log::warn!("{:?} Subscribe filter refused, {:?}, {:?}", self.id, topic_filter, e);
-                        status.push(SubscribeAckReason::TopicFilterInvalid);
-                        continue;
+            match Subscribe::from_v5(topic_filter, opts, shared_subscription, limit_subscription, sub_id) {
+                Ok(s) => {
+                    // [MQTT-3.8.3-4] It is a Protocol Error to set No Local to 1
+                    // on a Shared Subscription; [MQTT-4.13.1-1] requires closing
+                    // the connection (DISCONNECT 0x82 before the close).
+                    if s.opts.no_local() == Some(true) && s.opts.has_shared_group() {
+                        return Err(Reason::ProtocolError(ByteString::from_static(
+                            "No Local=1 must not be set on a Shared Subscription [MQTT-3.8.3-4]",
+                        )));
                     }
-                };
+                    parsed.push(Some(s));
+                }
+                Err(e) => {
+                    log::warn!("{:?} Subscribe filter refused, {:?}, {:?}", self.id, topic_filter, e);
+                    parsed.push(None);
+                }
+            }
+        }
+
+        let mut status: Vec<SubscribeAckReason> = Vec::with_capacity(parsed.len());
+        for s in parsed {
+            let Some(s) = s else {
+                status.push(SubscribeAckReason::TopicFilterInvalid);
+                continue;
+            };
             match self.subscribe(s).await {
                 Ok(sub_ret) => {
                     status.push(sub_ret.into_inner());
