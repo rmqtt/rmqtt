@@ -1124,6 +1124,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
+    use tests::functional::issue593_no_local_shared_v5::*;
     use tests::functional::issue594_publish_sub_id_v5::*;
     use tests::functional::issue596_max_packet_size_boundary::*;
     use tests::functional::keepalive::*;
@@ -1482,6 +1483,11 @@ fn build_functional_v5_suite() -> TestSuite {
     // sentinel positive control.
     suite.add(Issue596MaxPacketSizeBoundaryV5Test);
     suite.add(Issue596MaxPacketSizeBoundaryHdr3V5Test);
+    // Issue #593: [MQTT-3.8.3-4] No Local=1 on a Shared Subscription is a
+    // Protocol Error (DISCONNECT 0x82 + close [MQTT-4.13.1-1]). Controls:
+    // same shared filter with No Local=0 and a plain filter with No Local=1
+    // must both be granted.
+    suite.add(Issue593NoLocalSharedV5Test);
     // Issue #594: [MQTT-3.3.4-6] a client PUBLISH carrying a Subscription
     // Identifier is a Protocol Error (DISCONNECT 0x82) and must not be
     // forwarded with the publisher's identifier. Control phase publishes
