@@ -490,6 +490,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue575_stray_puback_v311::*;
     use tests::functional::issue582_small_keepalive_window::*;
+    use tests::functional::issue589_takeover_will_v311::*;
     use tests::functional::keepalive::*;
     use tests::functional::kick_takeover_race::*;
     use tests::functional::last_will::*;
@@ -813,6 +814,11 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(SessionTakeoverCleanSessionLiveV311Test);
     suite.add(SessionTakeoverCleanSessionPositiveResumesV311Test);
     suite.add(SessionTakeoverCleanSessionDisconnectControlV311Test);
+    // Issue #589 (v3.1.1 counterpart): a takeover of a live CleanSession=0
+    // connection must publish the old Will (no Will Delay exists in v3.1.1);
+    // CleanSession=1 takeover control.
+    suite.add(Issue589TakeoverOldCleanSession0WillPublishedV311Test);
+    suite.add(Issue589TakeoverCleanSession1WillPublishedControlV311Test);
     suite
 }
 
@@ -1124,6 +1130,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
+    use tests::functional::issue589_takeover_will_delay_v5::*;
     use tests::functional::issue593_no_local_shared_v5::*;
     use tests::functional::issue594_publish_sub_id_v5::*;
     use tests::functional::issue596_max_packet_size_boundary::*;
@@ -1457,11 +1464,21 @@ fn build_functional_v5_suite() -> TestSuite {
     // session_present=0 and inherit nothing.
     suite.add(Issue585DisconnectSei0OpenTcpTakeoverV5Test);
     suite.add(Issue585DisconnectSei0ClosedTcpControlV5Test);
-    // Issue #586: Clean Start=0 takeover must suppress the old SEI=0
-    // session's Will when its Will Delay Interval > 0.
-    suite.add(Issue586TakeoverWillDelaySuppressedV5Test);
+    // Issue #586: an old SEI=0 session ends on takeover, so its delayed Will
+    // is published (MQTT 5.0 section 3.1.4 non-normative note); all three
+    // arms are positive controls.
+    suite.add(Issue586TakeoverOldSei0DelayedWillPublishedControlV5Test);
     suite.add(Issue586TakeoverWillDelayZeroControlV5Test);
     suite.add(Issue586TakeoverWillDelayCleanStartControlV5Test);
+    // Issue #589: takeover of a live SEI=60 session with Will Delay = 0 (or
+    // absent) must publish the old Will; only CS=0 + delay>0 suppresses it.
+    // Also pins the CS=1 immediate-publish paths (online and offline) and the
+    // old connection's DISCONNECT 0x8E.
+    suite.add(Issue589TakeoverOldSei60WillDelayZeroV5Test);
+    suite.add(Issue589TakeoverOldSei60WillDelayAbsentV5Test);
+    suite.add(Issue589TakeoverOldSei60WillDelayPositiveResumedControlV5Test);
+    suite.add(Issue589TakeoverOldSei60WillDelayPositiveCleanStartV5Test);
+    suite.add(Issue589OfflineDelayedWillCleanStartTakeoverV5Test);
     // Issue #582: the v5 server-side keep-alive timer for Keep Alive < 6 s
     // must stay within 1.5 x Keep Alive like the v3.1.1 one.
     suite.add(Issue582SmallKeepaliveDeadlineV5Test);

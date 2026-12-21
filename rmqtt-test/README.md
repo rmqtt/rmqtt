@@ -274,7 +274,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (176 cases) — MQTT 3.1.1
+### `functional_v311` (179 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -284,7 +284,7 @@ and boundary scenarios:
 | Retained | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | Last Will | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
 | Keep alive | `keepalive_v311_ping_keeps_alive` / `timeout` / `zero` / `max_value` / `pingresp_explicit` / `window_boundary` / `issue582_small_keepalive_deadline_v311` / `issue582_odd_keepalive_not_closed_early_v311` (issue #582: silent connections with KA < 6 s close within `[1.5 x KA, ceil(1.5 x KA) + slack]`, and odd KA values never close before the 1.5 x bound) |
-| Session | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` / `takeover_cleansession_live_v311` [MQTT-3.1.2-6] (issue #573: a live CleanSession=1 session taken over with CleanSession=0 must answer `session_present = 0` and inherit no subscription) / `takeover_cleansession_positive_resumes_v311` (a live CleanSession=0 session still resumes with `session_present = 1` and its subscription) / `takeover_cleansession_disconnect_control_v311` |
+| Session | `clean_session_false` / `offline_queue_v311` / `present_on_resume` [MQTT-3.2.2.1] / `clean_discard` [MQTT-3.1.2-6] / `takeover` / `tcp_fin_rst` / `takeover_cleansession_live_v311` [MQTT-3.1.2-6] (issue #573: a live CleanSession=1 session taken over with CleanSession=0 must answer `session_present = 0` and inherit no subscription) / `takeover_cleansession_positive_resumes_v311` (a live CleanSession=0 session still resumes with `session_present = 1` and its subscription) / `takeover_cleansession_disconnect_control_v311` / `issue589_takeover_old_clean_session0_will_published_v311` / `issue589_takeover_clean_session1_will_published_control_v311` (issue #589: takeover of a live CleanSession=0 connection must publish the old Will — v3.1.1 has no Will Delay; the CleanSession=1 control also publishes it) |
 | Wildcard | `wildcard_plus` / `hash` / `case_sensitive` / `leading_slash` / `hash_not_last` / `overlap` / `empty_levels` |
 | Auth / dollar / shared | `auth_empty_client_id_fail` / `auth_connect_disconnect_sequence` / `dollar_topics` / `dollar_topics_non_leading_v311` [MQTT-4.7.2-1] / `shared_sub_v311` |
 | Boundary | `max_client_id` / `long_topic` / `empty_payload` / `large_payload` / `special_chars_topic` / `rapid_subscribe` / `remaining_length_max` |
@@ -302,7 +302,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (156 cases) — MQTT 5.0
+### `functional_v5` (161 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -317,7 +317,7 @@ and boundary scenarios:
 | Shared subscription | `shared_sub_v5` / `shared_sub_v5_malformed_filter` |
 | Retain handling | `retain_handling_new_v5` / `retain_handling_no_at_subscribe_v5` / `retain_as_published_v5` |
 | Message expiry | `publication_expiry_v5` / `message_expiry_v5_forwarded` / `message_expiry_v5_queued_drop` |
-| Will | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` |
+| Will | `last_will_v5_fires` / `will_delay_v5` / `will_properties_v5_delivery` / `will_published_on_abrupt_close_v5` / `will_published_on_disconnect_rc_0x04_v5` / `will_published_on_disconnect_rc_not_0x00_v5` / `will_not_published_on_disconnect_rc_0x00_v5` / `issue586_takeover_old_sei0_delayed_will_published_control_v5` / `issue586_takeover_will_delay_zero_control_v5` / `issue586_takeover_will_delay_clean_start_control_v5` (issue #586: an old SEI=0 session ends on takeover, so its delayed Will is published) / `issue589_takeover_old_sei60_will_delay_zero_v5` / `issue589_takeover_old_sei60_will_delay_absent_v5` / `issue589_takeover_old_sei60_will_delay_positive_resumed_control_v5` / `issue589_takeover_old_sei60_will_delay_positive_clean_start_v5` / `issue589_offline_delayed_will_clean_start_takeover_v5` (issue #589: takeover of a live SEI=60 connection with Will Delay 0 or absent publishes the old Will, and the exact arm also asserts `DISCONNECT 0x8E`; only CleanStart=0 on a resumable session with Will Delay > 0 suppresses it; CleanStart=1 and an offline pending Will publish immediately) |
 | Packet size / Server Keep Alive | `max_packet_size_v5` / `max_packet_size_enforcement_v5` / `issue596_publish_at_max_packet_size_v5` / `issue596_publish_at_max_packet_size_hdr3_v5` (issue #596: Maximum Packet Size bounds the total packet size, so a forwarded PUBLISH of exactly the limit — and 1-3 bytes below it depending on the fixed-header length — must be delivered, not discarded; both cases calibrate the forwarded overhead and assert M+1 is still dropped) / `server_keepalive_v5` |
 | Request/Response & properties | `request_response_v5` / `request_problem_info_v5` / `user_properties_v5` / `payload_format_v5` |
 | Subscription options | `subscribe_identifiers_v5` / `subscribe_identifiers_v5_update` / `subscribe_multi_filter_mixed_v5` / `no_local_v5` / `wildcard_available_v5` |
@@ -349,7 +349,7 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 156 cases: the default-config group runs 130 of them and
+> `functional_v5` totals 161 cases: the default-config group runs 135 of them and
 > the other 26 need a different broker config, so they are split into fourteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
@@ -364,10 +364,14 @@ and boundary scenarios:
 > `functional_v5@issue-session-takeover` (3) (the security-report
 > reproductions described below).
 > A full `--suites functional_v5` run reports
-> `Total: 156 | Passed: 145 | Failed: 2 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
-> — the two bare failures are the defect arms of open issues #585 and #586
-> (`issue585_disconnect_sei0_open_tcp_takeover_v5`,
-> `issue586_takeover_will_delay_suppressed_v5`; their control arms pass); the
+> `Total: 161 | Passed: 151 | Failed: 1 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> — the one bare failure is the defect arm of open issue #585
+> (`issue585_disconnect_sei0_open_tcp_takeover_v5`; its control arm passes);
+> the issue #586 case
+> (`issue586_takeover_old_sei0_delayed_will_published_control_v5`) is a positive
+> control — an old SEI=0 session ends on takeover, so its delayed Will is
+> published (MQTT 5.0 3.1.4 non-normative note); all five issue #589 takeover
+> Will cases pass after the fix; the
 > fifteen placeholder reproductions and the three takeover reproductions pass
 > (see below), and `topic_alias_v5_over_max` flipped to PASS once the Topic
 > Alias Maximum the Server advertises started being enforced.

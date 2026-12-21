@@ -231,19 +231,23 @@ impl SessionState {
         );
 
         //Last will message
-        let will_delay_interval = if self.last_will_enable(flags, clean_session, disconnect.as_ref()) {
-            let will_delay_interval = self.will_delay_interval().await;
-            if clean_session || will_delay_interval.is_none() {
-                if let Err(e) = self.process_last_will().await {
-                    log::warn!("{:?} process last will error, {:?}", self.id, e);
+        let will_delay = self.will_delay_interval().await;
+        let will_delay_interval =
+            if self.last_will_enable(flags, clean_session, disconnect.as_ref(), will_delay) {
+                // A kicked session never reaches `offline_run_loop` below (the
+                // kick tore the session down or transferred it), so any Will
+                // that survives the takeover decision is due now.
+                if clean_session || will_delay.is_none() || flags.contains(StateFlags::Kicked) {
+                    if let Err(e) = self.process_last_will().await {
+                        log::warn!("{:?} process last will error, {:?}", self.id, e);
+                    }
+                    None
+                } else {
+                    will_delay
                 }
-                None
             } else {
-                will_delay_interval
-            }
-        } else {
-            None
-        };
+                None
+            };
 
         //hook, client_disconnected
         let reason = if self.disconnected_reason_has().await {
@@ -508,6 +512,17 @@ impl SessionState {
                                     if clean_start {
                                         flags.insert(StateFlags::CleanStart);
                                     }
+                                    // A Clean Start=1 takeover (and an admin kick)
+                                    // ends the old Session, so a pending delayed Will
+                                    // is due immediately ([MQTT-3.1.2-8], section 3.1.4
+                                    // note). A Clean Start=0 connection resumes the
+                                    // Session before the delay elapsed and cancels the
+                                    // Will instead [MQTT-3.1.3-9].
+                                    if (clean_start || is_admin) && will_delay_interval.is_some() {
+                                        if let Err(e) = self.process_last_will().await {
+                                            log::error!("{:?} process last will error, {:?}", self.id, e);
+                                        }
+                                    }
                                     break
                                 }else{
                                     log::warn!("{:?} offline Kick sender is closed, to {:?}, clean_start: {}, is_admin: {}", self.id, by_id, clean_start, is_admin);
@@ -586,19 +601,20 @@ impl SessionState {
             let clean_session = state.clean_session(disconnect.as_ref()).await;
 
             //Last will message
-            let will_delay_interval = if state.last_will_enable(flags, clean_session, disconnect.as_ref()) {
-                let will_delay_interval = state.will_delay_interval().await;
-                if clean_session || will_delay_interval.is_none() {
-                    if let Err(e) = state.process_last_will().await {
-                        log::error!("{:?} process last will error, {:?}", state.id, e);
+            let will_delay = state.will_delay_interval().await;
+            let will_delay_interval =
+                if state.last_will_enable(flags, clean_session, disconnect.as_ref(), will_delay) {
+                    if clean_session || will_delay.is_none() {
+                        if let Err(e) = state.process_last_will().await {
+                            log::error!("{:?} process last will error, {:?}", state.id, e);
+                        }
+                        None
+                    } else {
+                        will_delay
                     }
-                    None
                 } else {
-                    will_delay_interval
-                }
-            } else {
-                None
-            };
+                    None
+                };
 
             state
                 .offline_run_loop(&deliver_queue_tx, &mut flags, will_delay_interval, session_expiry_interval)
@@ -972,7 +988,17 @@ impl SessionState {
     ///
     /// The Will is deleted in exactly two cases: the Server received a
     /// DISCONNECT with Reason Code 0x00, or a new Network Connection for the
-    /// same Client Identifier took the session over.
+    /// same Client Identifier resumed this Session before its non-zero Will
+    /// Delay Interval elapsed [MQTT-3.1.3-9]. A takeover cancels the old Will
+    /// only when the new connection sets Clean Start = 0, the old Session is
+    /// resumable (`clean_session == false`) and the old Will Delay is greater
+    /// than zero. With Will Delay = 0 the Will is due at the close of the
+    /// existing Network Connection; with Clean Start = 1 or an SEI=0 old
+    /// Session the old Session ends on the takeover, so the Will is due
+    /// immediately (MQTT 5.0 sections 3.1.3.2.2 and 3.1.4 notes).
+    ///
+    /// MQTT 3.1.1 has no Will Delay, so `will_delay` is `None` there and a
+    /// takeover never cancels its Will.
     ///
     /// `disconnect` is the DISCONNECT recorded for this session. It must be
     /// consulted on the `offline_restart` path too, where it is read back from
@@ -984,20 +1010,32 @@ impl SessionState {
         flags: StateFlags,
         clean_session: bool,
         disconnect: Option<&Disconnect>,
+        will_delay: Option<Duration>,
     ) -> bool {
-        let session_present =
-            flags.contains(StateFlags::Kicked) && !flags.contains(StateFlags::CleanStart) && !clean_session;
+        let cancelled_by_takeover = flags.contains(StateFlags::Kicked)
+            && !flags.contains(StateFlags::ByAdminKick)
+            && !flags.contains(StateFlags::CleanStart)
+            && !clean_session
+            && will_delay.is_some();
         // Only Reason Code 0x00 deletes the Will; 0x04 (Disconnect with Will
         // Message) explicitly asks for it to be sent, and every other code
         // leaves it due as well. MQTT 3.1.1 has no Reason Code, so every v3
         // DISCONNECT is a normal disconnection.
         let deleted_by_disconnect = disconnect.is_some_and(Disconnect::deletes_will);
-        !(deleted_by_disconnect || session_present)
+        !(deleted_by_disconnect || cancelled_by_takeover)
     }
 
     #[inline]
     async fn will_delay_interval(&self) -> Option<Duration> {
-        self.connect_info().await.ok()?.last_will().and_then(|lw| lw.will_delay_interval())
+        // Absent and explicitly zero both mean "no delay" (MQTT 5.0 section
+        // 3.1.3.2.2); normalising Some(Duration::ZERO) to None lets callers
+        // use `is_none()` as "publish immediately".
+        self.connect_info()
+            .await
+            .ok()?
+            .last_will()
+            .and_then(|lw| lw.will_delay_interval())
+            .filter(|d| !d.is_zero())
     }
 
     #[inline]
