@@ -42,6 +42,7 @@ pub mod issue575_stray_puback_v5;
 pub mod issue582_small_keepalive_window;
 pub mod issue585_disconnect_sei0_takeover;
 pub mod issue586_takeover_will_delay;
+pub mod issue588_disconnect_sei_protocol_error_v5;
 pub mod issue589_takeover_will_delay_v5;
 pub mod issue589_takeover_will_v311;
 pub mod issue593_no_local_shared_v5;

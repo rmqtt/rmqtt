@@ -302,7 +302,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 
-### `functional_v5` (161 cases) — MQTT 5.0
+### `functional_v5` (167 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -328,6 +328,7 @@ and boundary scenarios:
 | Response/Problem Information (info) | `connack_response_info_v5` / `publish_v5_response_topic_wildcard` — record-type observations, never failures |
 | Protocol errors | `protocol_error_v5_bad_remaining_length` / `protocol_error_v5_disconnect_bad_flags` / `protocol_error_v5_invalid_utf8_topic` / `protocol_error_v5_publish_dup_on_qos0` / `protocol_error_v5_publish_empty_topic` / `protocol_error_v5_publish_packet_id_zero` / `protocol_error_v5_publish_qos3` / `protocol_error_v5_reserved_packet_type` / `protocol_error_v5_retain_handling_3` / `protocol_error_v5_sub_id_zero` / `protocol_error_v5_sub_options_reserved_bits` / `protocol_error_v5_subscribe_empty_payload` / `protocol_error_v5_subscribe_packet_id_zero` / `protocol_error_v5_subscribe_qos0_fixed_header` / `protocol_error_v5_subscribe_qos3` / `protocol_error_v5_unsolicited_auth` / `protocol_error_v5_unsubscribe_empty_payload` / `protocol_error_v5_unsubscribe_packet_id_zero` / `protocol_error_v5_unsubscribe_qos0_fixed_header` / `protocol_error_v5_unsubscribe_with_sub_id` / `protocol_error_v5_user_property_bad_utf8` |
 | Disconnect | `disconnect_reason_v5` |
+| Issue #588 (illegal DISCONNECT Session Expiry Interval on an SEI=0 session) | `issue588_disconnect_nonzero_sei_on_sei0_v5` / `issue588_disconnect_nonzero_sei_on_sei_absent_v5` / `issue588_disconnect_nonzero_sei_reason_0x04_v5` — a DISCONNECT carrying a non-zero Session Expiry Interval on a CONNECT SEI=0 session (explicit zero or absent property; any Reason Code and any non-zero value) is a Protocol Error section 3.14.2.2.2: the broker must send DISCONNECT 0x82 and close [MQTT-4.13.1-1], and the SEI=0 session is discarded [MQTT-4.1.0-2]; `issue588_disconnect_nonzero_sei_preserves_will_v5` — the illegal packet is not a valid DISCONNECT, so the Will is still published [MQTT-3.1.2-8]; controls: `issue588_disconnect_explicit_zero_sei_control_v5` (DISCONNECT SEI=0 on a CONNECT SEI=0 session is valid) and `issue588_connect_sei60_disconnect_sei120_control_v5` (a non-zero override after CONNECT SEI=60 is legal and keeps the session with its offline message) |
 | Issue #593 (No Local on a Shared Subscription) | `issue593_no_local_shared_v5` — SUBSCRIBE to a `$share/<group>/<topic>` filter with No Local = 1 is a Protocol Error [MQTT-3.8.3-4] and must be answered with DISCONNECT 0x82 followed by closing the connection [MQTT-4.13.1-1]. Controls: the same shared filter with No Local = 0, and a plain filter with No Local = 1, are both granted |
 | Issue #594 (Subscription Identifier in a client PUBLISH) | `issue594_publish_sub_id_v5` — a QoS 1 PUBLISH carrying Subscription Identifier 5 must be refused with DISCONNECT 0x82 [MQTT-3.3.4-6] and delivered to nobody; the control phase (same PUBLISH without the property) asserts S1 (no identifier) receives none and S2 (identifier 7) receives `[7]`. Cluster (broadcast / raft) variants live in `functional_v5_cluster` |
 | Follow-up to #594 (retained-on-subscribe Subscription Identifier) | `retain_sub_id_v5` — a retained message delivered on SUBSCRIBE must carry the matching subscription's Subscription Identifier [MQTT-3.3.4-3]: after a retained QoS 1 PUBLISH is stored, S1 (plain) must receive it with no identifier and S2 (identifier 7) must receive `[7]`; a live non-retained control publish on the same topic asserts `[7]` already works there. Cluster variants live in `functional_v5_cluster` |
@@ -349,7 +350,7 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 161 cases: the default-config group runs 135 of them and
+> `functional_v5` totals 167 cases: the default-config group runs 141 of them and
 > the other 26 need a different broker config, so they are split into fourteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
@@ -364,14 +365,15 @@ and boundary scenarios:
 > `functional_v5@issue-session-takeover` (3) (the security-report
 > reproductions described below).
 > A full `--suites functional_v5` run reports
-> `Total: 161 | Passed: 151 | Failed: 1 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 167 | Passed: 157 | Failed: 1 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > — the one bare failure is the defect arm of open issue #585
 > (`issue585_disconnect_sei0_open_tcp_takeover_v5`; its control arm passes);
 > the issue #586 case
 > (`issue586_takeover_old_sei0_delayed_will_published_control_v5`) is a positive
 > control — an old SEI=0 session ends on takeover, so its delayed Will is
 > published (MQTT 5.0 3.1.4 non-normative note); all five issue #589 takeover
-> Will cases pass after the fix; the
+> Will cases pass after the fix; all six issue #588 illegal-DISCONNECT cases
+> pass after the fix; the
 > fifteen placeholder reproductions and the three takeover reproductions pass
 > (see below), and `topic_alias_v5_over_max` flipped to PASS once the Topic
 > Alias Maximum the Server advertises started being enforced.

@@ -954,6 +954,25 @@ impl SessionState {
                 return Ok(());
             }
             Packet::V5(v5::Packet::Disconnect(d)) => {
+                // [MQTT-3.14.2.2.2] If the Session Expiry Interval in the
+                // CONNECT packet was zero, a non-zero Session Expiry Interval
+                // in DISCONNECT is a Protocol Error: the Server does not treat
+                // it as a valid DISCONNECT, sends DISCONNECT 0x82 and closes
+                // the Network Connection [MQTT-4.13.1-1]. Reject it before
+                // recording the packet so the illegal override can neither
+                // delete the Will ([MQTT-3.1.2-8]) nor extend an SEI=0
+                // session ([MQTT-4.1.0-2]).
+                if d.session_expiry_interval_secs.is_some_and(|secs| secs > 0) {
+                    let connect_sei_is_zero = matches!(
+                        self.connect_info().await?.as_ref(),
+                        ConnectInfo::V5(_, connect) if connect.session_expiry_interval_secs == 0
+                    );
+                    if connect_sei_is_zero {
+                        return Err(Reason::ProtocolError(ByteString::from_static(
+                            "DISCONNECT Session Expiry Interval must be zero when the CONNECT value is zero",
+                        )));
+                    }
+                }
                 flags.insert(StateFlags::DisconnectReceived);
                 self.disconnected_set(Some(Disconnect::V5(d)), None).await?;
                 // return Err(Reason::ConnectDisconnect(Some(Disconnect::V5(d))));

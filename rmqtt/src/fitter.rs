@@ -188,7 +188,7 @@ impl Fitter for DefaultFitter {
 
     #[inline]
     fn session_expiry_interval(&self, d: Option<&Disconnect>) -> Duration {
-        let expiry_interval = || {
+        let connect_interval = || {
             if let ConnectInfo::V5(_, connect) = self.conn_info.as_ref() {
                 Duration::from_secs(connect.session_expiry_interval_secs as u64)
             } else {
@@ -198,12 +198,26 @@ impl Fitter for DefaultFitter {
 
         let interval = if let Some(Disconnect::V5(d)) = d {
             if let Some(interval_secs) = d.session_expiry_interval_secs {
-                Duration::from_secs(interval_secs as u64)
+                // [MQTT-3.14.2.2.2] When the CONNECT Session Expiry Interval
+                // is zero, a non-zero DISCONNECT override is a Protocol Error
+                // and never a valid session lifetime. `process_mqtt_message`
+                // rejects it on receipt; ignore such a value here as well so a
+                // legacy persisted `DisconnectInfo` cannot extend the session
+                // during rebuild or HTTP API accounting.
+                let connect_sei_is_zero = matches!(
+                    self.conn_info.as_ref(),
+                    ConnectInfo::V5(_, connect) if connect.session_expiry_interval_secs == 0
+                );
+                if connect_sei_is_zero && interval_secs > 0 {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(interval_secs as u64)
+                }
             } else {
-                expiry_interval()
+                connect_interval()
             }
         } else {
-            expiry_interval()
+            connect_interval()
         };
 
         if self.listen_cfg.max_session_expiry_interval.is_zero() {
