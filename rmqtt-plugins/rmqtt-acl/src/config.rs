@@ -162,32 +162,36 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// Adds a topic filter with the given client ID to this rule's topic tree.
+    /// Adds a topic filter owned by the given connection identity to this
+    /// rule's topic tree.
     #[inline]
-    pub async fn add_topic_filter(&self, topic_filter: &str, clientid: ClientId) -> Result<()> {
+    pub async fn add_topic_filter(&self, topic_filter: &str, owner: Id) -> Result<()> {
         let t = Topic::from_str(topic_filter)?;
-        self.topics.tree.write().await.insert(&t, Some(clientid));
+        self.topics.tree.write().await.insert(&t, Some(owner));
         Ok(())
     }
 
-    /// Removes all topic entries matching the given topic string for the
-    /// specified client ID.
+    /// Removes the tree entries matching `topic` that are owned by `owner`.
+    ///
+    /// Ownership is the full connection `Id`, not only the ClientId: a
+    /// takeover creates a new connection `Id` for the same ClientId, so the
+    /// old connection's teardown cannot remove the new connection's entries.
     #[inline]
-    pub async fn remove_topic(&self, topic: &str, clientid: &str) -> Result<()> {
+    pub async fn remove_topic(&self, topic: &str, owner: &Id) -> Result<()> {
         let mut topics = Vec::new();
         {
             let t = Topic::from_str(topic)?;
-            for (topic_levels, clientids) in self.topics.tree.read().await.matches(&t).iter() {
-                for cid in clientids.iter().copied().flatten() {
-                    if *cid == clientid {
+            for (topic_levels, owners) in self.topics.tree.read().await.matches(&t).iter() {
+                for entry_owner in owners.iter() {
+                    if entry_owner.as_ref() == Some(owner) {
                         topics.push(topic_levels.to_topic());
                     }
                 }
             }
         }
-        let clientid = Some(ClientId::from(clientid));
+        let owner = Some(owner.clone());
         for topic in topics {
-            self.topics.tree.write().await.remove(&topic, &clientid);
+            self.topics.tree.write().await.remove(&topic, &owner);
         }
         Ok(())
     }
@@ -392,7 +396,9 @@ pub struct Topics {
     /// at authorization time; nothing is stored per connection.
     pub eq_placeholders: Vec<String>,
     //"sensor/%u/ctrl", "sensor/%c/ctrl"
-    pub tree: Arc<RwLock<TopicTree<Option<ClientId>>>>,
+    /// `None` = static filter shared by every client; `Some(owner)` = filter
+    /// expanded for one connection (`session.id`).
+    pub tree: Arc<RwLock<TopicTree<Option<Id>>>>,
     pub placeholders: Vec<String>, //"sensor/%u/ctrl", "sensor/%c/ctrl"
 }
 
@@ -445,14 +451,11 @@ fn eq_placeholder_matches(template: &str, client_id: &str, username: Option<&str
 
 impl Topics {
     /// Checks whether the given `topic_filter` string matches any topic in
-    /// this rule for the requesting client (`client_id`, `username`).
-    pub async fn is_match(
-        &self,
-        topic_filter: &Topic,
-        topic_filter_str: &str,
-        client_id: &str,
-        username: Option<&str>,
-    ) -> bool {
+    /// this rule for the requesting session `session_id`.
+    pub async fn is_match(&self, topic_filter: &Topic, topic_filter_str: &str, session_id: &Id) -> bool {
+        let client_id: &str = &session_id.client_id;
+        let username = session_id.username.as_deref();
+
         if self.all {
             return true;
         }
@@ -475,10 +478,10 @@ impl Topics {
             for (topic, values) in matcheds.iter() {
                 log::debug!("topic: {:?}, topic_filter_str: {topic_filter_str}", topic.to_string());
                 log::debug!("values: {values:?}");
-                for cid in values {
-                    log::debug!("cid: {cid:?}, client_id: {client_id:?}");
-                    if let Some(cid) = cid {
-                        if cid == client_id {
+                for owner in values {
+                    log::debug!("owner: {owner:?}, session_id: {session_id:?}");
+                    if let Some(owner) = owner {
+                        if owner == session_id {
                             return true;
                         }
                     } else {
@@ -497,13 +500,10 @@ impl Topics {
     /// Unlike [`Topics::is_match`], which treats its argument as a concrete
     /// topic name for PUBLISH checks, a SUBSCRIBE filter may itself contain
     /// wildcards, so a rule ending in `+` must not cover a requested `#`.
-    pub async fn covers_filter(
-        &self,
-        topic_filter: &Topic,
-        topic_filter_str: &str,
-        client_id: &str,
-        username: Option<&str>,
-    ) -> bool {
+    pub async fn covers_filter(&self, topic_filter: &Topic, topic_filter_str: &str, session_id: &Id) -> bool {
+        let client_id: &str = &session_id.client_id;
+        let username = session_id.username.as_deref();
+
         if self.all {
             return true;
         }
@@ -523,7 +523,7 @@ impl Topics {
         let tree = self.tree.read().await;
         tree.covers_filter(topic_filter, |value| match value {
             None => true,
-            Some(cid) => cid == client_id,
+            Some(owner) => owner == session_id,
         })
     }
 }
@@ -666,7 +666,7 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
         let err_msg = format!("ACL Rule config error, topics config is {topics_cfg:?}");
         let mut all = false;
         let eqs = DashSet::default();
-        let mut tree = TopicTree::default();
+        let mut tree: TopicTree<Option<Id>> = TopicTree::default();
         let mut placeholders = Vec::new();
         let mut eq_placeholders = Vec::new();
         match topics_cfg {
@@ -732,6 +732,55 @@ mod tests {
         for bad in ["1.2.3.4/33", "x/24", "1.2.3.4/", "localhost"] {
             assert!(users_try_from(&json!({ "ipaddr": bad }), Access::Allow).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn tree_entries_are_owned_by_connection_id() {
+        use std::str::FromStr;
+
+        let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/#"]])).unwrap();
+        let mk = |port: u16| {
+            Id::new(
+                1,
+                1,
+                Some("127.0.0.1:1928".parse().unwrap()),
+                Some(format!("127.0.0.1:{port}").parse().unwrap()),
+                ClientId::from("x"),
+                Some(UserName::from("u")),
+            )
+        };
+        // Same ClientId and username, distinct connection identities.
+        let a = mk(41000);
+        let b = mk(41001);
+        assert_ne!(a, b);
+
+        rule.add_topic_filter("dev/x/#", a.clone()).await.unwrap();
+        rule.add_topic_filter("dev/x/#", b.clone()).await.unwrap();
+
+        let filter = Topic::from_str("dev/x/#").unwrap();
+        let topic = Topic::from_str("dev/x/sensor").unwrap();
+        assert!(rule.topics.covers_filter(&filter, "dev/x/#", &a).await);
+        assert!(rule.topics.covers_filter(&filter, "dev/x/#", &b).await);
+        assert!(rule.topics.is_match(&topic, "dev/x/sensor", &a).await);
+        assert!(rule.topics.is_match(&topic, "dev/x/sensor", &b).await);
+
+        // Removing one connection's entries leaves the other's untouched.
+        rule.remove_topic("dev/x/#", &a).await.unwrap();
+        assert!(!rule.topics.covers_filter(&filter, "dev/x/#", &a).await);
+        assert!(rule.topics.covers_filter(&filter, "dev/x/#", &b).await);
+        assert!(!rule.topics.is_match(&topic, "dev/x/sensor", &a).await);
+        assert!(rule.topics.is_match(&topic, "dev/x/sensor", &b).await);
+
+        rule.remove_topic("dev/x/#", &b).await.unwrap();
+        assert!(!rule.topics.covers_filter(&filter, "dev/x/#", &b).await);
+        assert!(!rule.topics.is_match(&topic, "dev/x/sensor", &b).await);
+
+        // Static tree entries (`None`) are never removed by a connection cleanup.
+        let static_rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["static/#"]])).unwrap();
+        let static_topic = Topic::from_str("static/keep").unwrap();
+        assert!(static_rule.topics.is_match(&static_topic, "static/keep", &a).await);
+        static_rule.remove_topic("static/#", &a).await.unwrap();
+        assert!(static_rule.topics.is_match(&static_topic, "static/keep", &a).await);
     }
 
     const SECRET: &str = "s3cret";

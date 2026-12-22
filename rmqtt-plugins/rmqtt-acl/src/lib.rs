@@ -125,6 +125,7 @@ impl Handler for AclHandler {
         match param {
             Parameter::ClientConnected(session) => {
                 let cfg = self.cfg.clone();
+                let owner_id = session.id.clone();
                 let client_id = session.id.client_id.clone();
                 let username = session.id.username.clone();
                 let extra_attrs = session.extra_attrs.clone();
@@ -143,7 +144,7 @@ impl Handler for AclHandler {
                             if let Some(un) = &username {
                                 tf = tf.replace(PH_U, un);
                             }
-                            if let Err(e) = rule.add_topic_filter(&tf, client_id.clone()).await {
+                            if let Err(e) = rule.add_topic_filter(&tf, owner_id.clone()).await {
                                 log::error!(
                                     "acl config error, build_placeholders, add topic filter error, {e}"
                                 );
@@ -182,10 +183,10 @@ impl Handler for AclHandler {
 
             Parameter::ClientDisconnected(session, _reason) => {
                 if let Some(topic_filters) = session.extra_attrs.read().await.get::<Vec<String>>(CACHE_KEY) {
-                    let client_id = session.id.client_id.clone();
+                    let owner = &session.id;
                     for topic_filter in topic_filters {
                         for rule in self.cfg.read().await.rules() {
-                            if let Err(e) = rule.remove_topic(topic_filter.as_str(), &client_id).await {
+                            if let Err(e) = rule.remove_topic(topic_filter.as_str(), owner).await {
                                 log::error!("remove topic filter error, {e}");
                             }
                         }
@@ -247,16 +248,7 @@ impl Handler for AclHandler {
                     if !hit {
                         continue;
                     }
-                    if !rule
-                        .topics
-                        .covers_filter(
-                            &topic,
-                            topic_filter,
-                            &session.id.client_id,
-                            session.id.username.as_deref(),
-                        )
-                        .await
-                    {
+                    if !rule.topics.covers_filter(&topic, topic_filter, &session.id).await {
                         continue;
                     }
                     log::debug!(
@@ -311,11 +303,7 @@ impl Handler for AclHandler {
                     if !hit {
                         continue;
                     }
-                    if !rule
-                        .topics
-                        .is_match(&topic, topic_str, &session.id.client_id, session.id.username.as_deref())
-                        .await
-                    {
+                    if !rule.topics.is_match(&topic, topic_str, &session.id).await {
                         continue;
                     }
                     log::debug!(

@@ -1,0 +1,86 @@
+##--------------------------------------------------------------------
+## rmqttd config — GitHub issue #580 (taken-over session's
+## `ClientDisconnected` removes the new connection's placeholder entries)
+##
+## The fixture pairs `rmqtt-acl` (placeholder rules) with `rmqtt-auth-http`
+## (a mock ACL backend served by the test) so the old session's teardown can
+## be parked on a deterministic boundary: after the takeover's kick ack, the
+## old session publishes its Will, whose `message_publish_check_acl` request
+## is held open by the mock until the test releases it. Until the release the
+## old task cannot reach `ClientDisconnected`; the new connection has already
+## run its `ClientConnected` expansion and its placeholder grants are live.
+##
+## Ports: MQTT 1928 / gRPC 5424 / mock auth backend 19026. The fixture owns
+## them; neighbours end at 1925/5423 and the mock ports are in the 19018+
+## range (`issue-acl-core-placeholder` uses 19018).
+##
+## `plugins.dir` / `log.dir` carry placeholders: `tests::fixture_config()`
+## copies this directory into `target/test-fixtures/issue580-acl-takeover/`
+## and substitutes absolute paths.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+## File + debug: the leak-guard case (`issue580_acl_tree_no_leak_v311`)
+## reads the `rule.topics.tree` expansion listings from this log to assert
+## that disconnected/taken-over connections' tree entries are really removed.
+## The other cases only care about protocol behaviour.
+log.to = "file"
+log.level = "debug"
+log.dir = "@@LOG_DIR@@"
+log.file = "issue580-acl-takeover.log"
+
+##--------------------------------------------------------------------
+## Plugins
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = ["rmqtt-acl", "rmqtt-auth-http"]
+plugins.disabled_default_startups = ["rmqtt-http-api"]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5424"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1928"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = false
+listener.tcp.external.session_expiry_interval = "2h"
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

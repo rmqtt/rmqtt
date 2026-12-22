@@ -198,6 +198,8 @@ configs/
                              # `hraw/#` → `h/${username}`（1923 / 5423）
   issue-acl-wildcard-escalation/ # 2026-12-15 安全报告：`news/+` 规则不得放行
                              # `news/#` 订阅请求（1942 / 5442）
+  issue580-acl-takeover/     # issue #580：占位符 tree 条目归属 session.id；
+                             # auth-http mock 挂起旧 Will ACL 检查（1928 / 5424，mock 19026）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -247,7 +249,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（179 个用例）— MQTT 3.1.1
+### functional_v311（185 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -274,8 +276,9 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 主题重写（`plugin-topic-rewrite`） | `plugin_topic_rewrite_publish_action` —— 发布到 `rw/pub/a/b` 后订阅方收到的是 `rw/out/a/b`，原主题不再路由；`plugin_topic_rewrite_subscribe_action` —— `rw/sub/old/y` 与其 `$share/g/rw/sub/old/y` 形态都被重写为 `rw/sub/new/y`（hook 拿到的 filter 已剥掉 `$share/<group>/`） |
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
+| Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符 tree 条目（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接展开已完成；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 树条目泄漏看门：普通断开与接管断开后，observer 的 `rule.topics.tree` debug 列表必须含自身与活跃 witness 的分支，且不得含之前的 `%c`/`%u` 分支 |
 
-### functional_v5（169 个用例）— MQTT 5.0
+### functional_v5（171 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -305,6 +308,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | Issue #585（与 DISCONNECT SEI=0 竞速的接管） | `issue585_disconnect_sei0_open_tcp_takeover_v5` —— SEI=60 会话发送 DISCONNECT rc=0x00 + SEI=0 后保持 TCP 打开，接管关闭该连接时会话即结束 [MQTT-3.1.4-3 / MQTT-3.1.2-11.2]：CleanStart=0 接管必须回答 session_present=0 且不继承订阅 [MQTT-3.2.2-3]；`issue585_disconnect_sei0_closed_tcp_control_v5` —— 同一场景但 DISCONNECT 后立刻关 TCP；恢复正控：`issue585_disconnect_sei_absent_takeover_resumes_control_v5`（DISCONNECT 不带 SEI 属性时沿用 CONNECT SEI=60，接管必须回答 session_present=1 并投递）与 `issue585_disconnect_sei120_takeover_resumes_control_v5`（合法 SEI=120 覆盖仍可恢复） |
 | Issue #593（共享订阅上的 No Local） | `issue593_no_local_shared_v5` —— 对 `$share/<group>/<topic>` 设置 No Local = 1 属于协议错误 [MQTT-3.8.3-4]，必须返回 DISCONNECT 0x82 并关闭连接 [MQTT-4.13.1-1]；正控为同一共享 filter 且 No Local = 0、以及普通 filter 且 No Local = 1，二者均应被授予 |
 | Keep Alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option`（仅 Linux，其他平台跳过）/ `issue582_small_keepalive_deadline_v5`（issue #582：KA < 6s 时 v5 服务端保活定时器同样在 1.5 倍 KA 内关闭） |
+| Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` —— 占位符 tree 接管竞态的 MQTT 5.0 面（订阅与发布）；同一个 Will ACL 挂起机制 |
 | 消息生命周期（issue #513） | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] —— **已修复并转为 PASS**（发出的 `Message Expiry Interval` 会扣除其在保留存储中的停留时间）；`message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] —— **已修复并转为 PASS**（未完成的 QoS 2 交换不再被消息过期删除）；`oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] —— 同一缺陷在「排队投递」与「保留消息」两条路径上的表现，**已修复并转为 PASS**；见下方说明 |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable`（在 `functional_v5@retain-disabled` 子套件中真正执行） |
 | 连接抖动防护（`flapping` 配置） | `flapping_ban_v5` —— 前 3 次 CONNECT 全部 0x00；第 4 次起被拒并返回 **0x8A**（Banned），同时 `$SYS/brokers/{node}/flapping/banned` 收到 `"dimension":"clientid"` / `"count":4` 的通告；等待 `ban_time` 到期后一次连接即通过（验证触发封禁时已丢弃窗口，不会「解封即复封」） |
@@ -320,8 +324,8 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 169 个用例：默认配置组运行其中 143 个，其余 26 个因需要不同的
-> broker 配置，构建时按配置拆分为 14 个子套件（见上方「Broker 配置」章节）：
+> functional_v5 共 171 个用例：默认配置组运行其中 143 个，其余 28 个因需要不同的
+> broker 配置，构建时按配置拆分为 15 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
 > `functional_v5@flapping`（2）、`functional_v5@flapping-order`（1）、
@@ -330,9 +334,10 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue558-restore-granted`（4）、
 > `functional_v5@issue-acl-placeholder`（1）、
 > `functional_v5@issue-acl-placeholder-user`（1）与
-> `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）。
+> `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例），
+> 以及 `functional_v5@issue580-acl-takeover`（2，issue #580 占位符 tree 接管用例）。
 > 全量 `--suites functional_v5` 的汇总为
-> `Total: 169 | Passed: 160 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 171 | Passed: 162 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > —— issue #585 的 4 个用例在修复后全部通过；issue #586 用例
 > （`issue586_takeover_old_sei0_delayed_will_published_control_v5`）已改为正控：
 > 旧 SEI=0 会话在接管理结束，延迟 Will 必须发布（MQTT 5.0 3.1.4 非规范注）；issue #589 的
@@ -378,6 +383,13 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `configs/issue-session-takeover-anon/`（1920）与
 > `configs/issue-session-takeover-rotate/`（1921），以及
 > `configs/issue-acl-wildcard-escalation/`（1942）。
+
+> **issue #580 跟进（2026-12-22）**：`configs/issue580-acl-takeover/` 下新增
+> `functional_v311` 6 例与 `functional_v5` 2 例，覆盖占位符 tree 归属竞态：
+> 被接管连接异步执行的 `ClientDisconnected` 曾删除新连接的 `Some(client_id)`
+> 条目，现将条目归属改为完整连接 `Id`（`session.id`）。mock `rmqtt-auth-http`
+> 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接展开完成；
+> `issue580_acl_tree_no_leak_v311` 额外守护 tree 清理不泄漏条目。修复后 8 例全部通过。
 
 > **issue #513 相关的四个用例刻意不标 expected-fail（🐞）。** 它们各自断言规范要求
 > 的行为：保留消息的 `Message Expiry Interval` 必须扣除其在保留存储中的停留时间
