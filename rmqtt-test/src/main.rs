@@ -1465,6 +1465,8 @@ fn build_functional_v5_suite() -> TestSuite {
     // session_present=0 and inherit nothing.
     suite.add(Issue585DisconnectSei0OpenTcpTakeoverV5Test);
     suite.add(Issue585DisconnectSei0ClosedTcpControlV5Test);
+    suite.add(Issue585DisconnectSeiAbsentTakeoverResumesControlV5Test);
+    suite.add(Issue585DisconnectSei120TakeoverResumesControlV5Test);
     // Issue #586: an old SEI=0 session ends on takeover, so its delayed Will
     // is published (MQTT 5.0 section 3.1.4 non-normative note); all three
     // arms are positive controls.
