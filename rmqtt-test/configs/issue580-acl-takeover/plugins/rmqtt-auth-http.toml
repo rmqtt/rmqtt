@@ -1,0 +1,38 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-http — GitHub issue #580 fixture
+##
+## Runs ahead of rmqtt-acl (default priority 100 > 10) to provide a
+## deterministic hold point in the old session's teardown: after the
+## takeover kick is acknowledged, the old session publishes its Will and
+## its `message_publish_check_acl` hook calls this backend. The test's mock
+## server holds that single publish ACL request open until the test has
+## verified the new connection's placeholder grants, then answers `allow`.
+##
+## The mock (served on 127.0.0.1:19026 by the test) answers:
+##   POST /mqtt/auth -> {"result":"allow"}
+##   ACL access=1    -> {"result":"ignore"}   (falls through to rmqtt-acl)
+##   ACL access=2    -> first request held, then {"result":"allow"}
+##                      (the old Will); later requests {"result":"ignore"}
+##                      (publish checks still decided by rmqtt-acl)
+##
+## No `Cacheable` header is returned, so every check reaches the mock and no
+## ACL decision is cached across the takeover.
+##--------------------------------------------------------------------
+
+priority = 100
+http_timeout = "5s"
+http_headers.accept = "*/*"
+http_headers.Cache-Control = "no-cache"
+http_headers.Connection = "close"
+deny_if_error = true
+disconnect_if_pub_rejected = true
+
+http_auth_req.url = "http://127.0.0.1:19026/mqtt/auth"
+http_auth_req.method = "post"
+http_auth_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_auth_req.params = { clientid = "%c", username = "%u", password = "%P", protocol = "%r" }
+
+http_acl_req.url = "http://127.0.0.1:19026/mqtt/acl"
+http_acl_req.method = "post"
+http_acl_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_acl_req.params = { access = "%A", clientid = "%c", username = "%u", topic = "%t", protocol = "%r" }

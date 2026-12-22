@@ -1955,6 +1955,20 @@ impl PartialEq<Id> for Id {
 
 impl Eq for Id {}
 
+impl PartialOrd for Id {
+    #[inline]
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Id {
+    #[inline]
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (*self.0).cmp(&*o.0)
+    }
+}
+
 impl std::hash::Hash for Id {
     #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -1997,7 +2011,7 @@ impl<'de> Deserialize<'de> for Id {
 }
 
 /// Internal identifier fields stored behind an `Arc` in `Id`.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, GetSize, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, GetSize, Deserialize, Serialize)]
 pub struct _Id {
     pub node_id: NodeId,
     pub lid: ListenerId,
@@ -3165,6 +3179,44 @@ pub fn serialize_user_properties(props: &UserProperties) -> HashMap<&str, Value>
     }
 
     result
+}
+
+#[test]
+fn test_id_ord_matches_eq() {
+    use std::cmp::Ordering;
+    use std::collections::BTreeSet;
+
+    let mk = |remote: &str| {
+        Id::new(
+            1,
+            2,
+            Some("127.0.0.1:1883".parse().unwrap()),
+            Some(remote.parse().unwrap()),
+            ClientId::from("client"),
+            Some(UserName::from("user")),
+        )
+    };
+    let a = mk("127.0.0.1:41000");
+    let a2 = a.clone();
+    let b = mk("127.0.0.1:41001");
+
+    assert_ne!(a, b);
+    assert_eq!(a.cmp(&a2), Ordering::Equal);
+    assert_eq!(a.cmp(&b), b.cmp(&a).reverse());
+    assert_ne!(a.cmp(&b), Ordering::Equal);
+
+    // The topic tree stores values in a `BTreeSet<Option<Id>>`: equal ids
+    // dedupe, distinct connections stay separate, and static `None` is
+    // ordered before every `Some`.
+    let mut owners: BTreeSet<Option<Id>> = BTreeSet::new();
+    assert!(owners.insert(Some(a.clone())));
+    assert!(!owners.insert(Some(a2)));
+    assert!(owners.insert(Some(b.clone())));
+    assert!(owners.insert(None));
+    assert_eq!(owners.len(), 3);
+    assert!(owners.first() == Some(&None));
+    assert!(owners.contains(&Some(b)));
+    assert!(owners.contains(&Some(a)));
 }
 
 #[test]

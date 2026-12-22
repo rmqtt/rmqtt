@@ -1,0 +1,25 @@
+##--------------------------------------------------------------------
+## rmqtt-acl — GitHub issue #580 fixture
+##
+## Placeholder rules whose expanded entries live in the rule's `TopicTree`
+## keyed by `Some(client_id)`:
+##   dev/%c/#      `%c` face (per-client subtree)
+##   user/%u/#     `%u` face (same username on the takeover)
+## Controls:
+##   { eq = "eqdev/%c" }  evaluated per request, nothing stored (#572)
+##   static/#             static tree entry (`None`), not owned by a client
+##
+## ["deny", "all"] closes the list so a lost placeholder grant is a refusal.
+##--------------------------------------------------------------------
+
+priority = 10
+disconnect_if_pub_rejected = true
+
+rules = [
+    ["allow", "all", "connect"],
+    ["allow", "all", "pubsub", ["dev/%c/#"]],
+    ["allow", "all", "pubsub", ["user/%u/#"]],
+    ["allow", "all", "pubsub", [{ eq = "eqdev/%c" }]],
+    ["allow", "all", "pubsub", ["static/#"]],
+    ["deny", "all"]
+]

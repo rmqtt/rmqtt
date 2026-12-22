@@ -217,6 +217,9 @@ configs/
                              # `hraw/#` -> `h/${username}` (1923 / 5423)
   issue-acl-wildcard-escalation/ # 2026-12-15 security report: a `news/+` rule
                              # must not authorize a `news/#` request (1942 / 5442)
+  issue580-acl-takeover/     # issue #580: placeholder tree entries owned by
+                             # session.id; auth-http mock parks the old Will
+                             # ACL check (1928 / 5424, mock auth 19026)
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -274,7 +277,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (179 cases) — MQTT 3.1.1
+### `functional_v311` (185 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -301,8 +304,9 @@ and boundary scenarios:
 | Topic rewrite (`plugin-topic-rewrite`) | `plugin_topic_rewrite_publish_action` — a PUBLISH to `rw/pub/a/b` reaches subscribers as `rw/out/a/b` and no longer routes on the original topic; `plugin_topic_rewrite_subscribe_action` — `rw/sub/old/y` and its `$share/g/rw/sub/old/y` form are both rewritten to `rw/sub/new/y` (the hook sees the filter with `$share/<group>/` already stripped) |
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
+| Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder tree entries (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new expansion is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — tree-entry leak guard: after normal disconnect and takeover disconnect, an observer's `rule.topics.tree` debug listing must contain its own and a live witness's branches but no earlier `%c`/`%u` branches |
 
-### `functional_v5` (169 cases) — MQTT 5.0
+### `functional_v5` (171 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -334,6 +338,7 @@ and boundary scenarios:
 | Issue #594 (Subscription Identifier in a client PUBLISH) | `issue594_publish_sub_id_v5` — a QoS 1 PUBLISH carrying Subscription Identifier 5 must be refused with DISCONNECT 0x82 [MQTT-3.3.4-6] and delivered to nobody; the control phase (same PUBLISH without the property) asserts S1 (no identifier) receives none and S2 (identifier 7) receives `[7]`. Cluster (broadcast / raft) variants live in `functional_v5_cluster` |
 | Follow-up to #594 (retained-on-subscribe Subscription Identifier) | `retain_sub_id_v5` — a retained message delivered on SUBSCRIBE must carry the matching subscription's Subscription Identifier [MQTT-3.3.4-3]: after a retained QoS 1 PUBLISH is stored, S1 (plain) must receive it with no identifier and S2 (identifier 7) must receive `[7]`; a live non-retained control publish on the same topic asserts `[7]` already works there. Cluster variants live in `functional_v5_cluster` |
 | Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) / `issue582_small_keepalive_deadline_v5` (issue #582: the v5 server-side keep-alive timer for KA < 6 s also closes within 1.5 x KA) |
+| Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` — the placeholder-tree takeover race over MQTT 5.0 (SUBSCRIBE and PUBLISH); same deterministic Will-ACL park as the v3.1.1 cases |
 | Message lifecycle (issue #513) | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] — FIXED, now PASSing (the outgoing Message Expiry Interval is decremented by the time spent in the retain store); `message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] — FIXED, now PASSing (an `UnComplete` exchange is no longer deleted by Message Expiry); `oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] — FIXED, now PASSing; see the note below |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable` (executed in the `functional_v5@retain-disabled` sub-suite) |
 | Flapping protection (the `flapping` config) | `flapping_ban_v5` — the first 3 CONNECTs are all answered 0x00; from the 4th on the connection is refused with **0x8A** (Banned) and `$SYS/brokers/{node}/flapping/banned` carries a notice with `"dimension":"clientid"` and `"count":4`; once `ban_time` lapses a single CONNECT goes through (which proves the offending window was discarded, i.e. no "release then instant re-ban") |
@@ -351,8 +356,8 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 169 cases: the default-config group runs 143 of them and
-> the other 26 need a different broker config, so they are split into fourteen
+> `functional_v5` totals 171 cases: the default-config group runs 143 of them and
+> the other 28 need a different broker config, so they are split into fifteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
@@ -362,11 +367,12 @@ and boundary scenarios:
 > `functional_v5@issue558-acl-revoked` (1),
 > `functional_v5@issue558-restore-granted` (4),
 > `functional_v5@issue-acl-placeholder` (1),
-> `functional_v5@issue-acl-placeholder-user` (1) and
+> `functional_v5@issue-acl-placeholder-user` (1),
 > `functional_v5@issue-session-takeover` (3) (the security-report
-> reproductions described below).
+> reproductions described below) and `functional_v5@issue580-acl-takeover` (2,
+> the issue #580 placeholder-tree takeover cases).
 > A full `--suites functional_v5` run reports
-> `Total: 169 | Passed: 160 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 171 | Passed: 162 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > — all four issue #585 cases pass after the fix; the issue #586 case
 > (`issue586_takeover_old_sei0_delayed_will_published_control_v5`) is a positive
 > control — an old SEI=0 session ends on takeover, so its delayed Will is
@@ -436,6 +442,16 @@ and boundary scenarios:
 > `configs/issue-session-takeover-anon/` (1920),
 > `configs/issue-session-takeover-rotate/` (1921) and
 > `configs/issue-acl-wildcard-escalation/` (1942).
+
+> **Issue #580 follow-up (2026-12-22).** Six `functional_v311` and two
+> `functional_v5` cases in `configs/issue580-acl-takeover/` cover the
+> placeholder-tree ownership race: a taken-over connection's asynchronous
+> `ClientDisconnected` used to delete the new connection's `Some(client_id)`
+> tree entries, and entries now carry the full connection `Id` (`session.id`).
+> The mock `rmqtt-auth-http` backend parks the old session's Will publish ACL
+> check until the new expansion is verified; `issue580_acl_tree_no_leak_v311`
+> additionally guards the tree cleanup against leaking entries. All eight pass
+> after the fix.
 
 > **Four issue #513-related cases are deliberately NOT marked expected-fail
 > (🐞).** Each asserts spec-required behaviour: a retained message's `Message

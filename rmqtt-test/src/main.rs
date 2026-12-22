@@ -489,6 +489,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::flapping_v311::*;
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue575_stray_puback_v311::*;
+    use tests::functional::issue580_acl_takeover::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue589_takeover_will_v311::*;
     use tests::functional::keepalive::*;
@@ -819,6 +820,17 @@ fn build_functional_v311_suite() -> TestSuite {
     // CleanSession=1 takeover control.
     suite.add(Issue589TakeoverOldCleanSession0WillPublishedV311Test);
     suite.add(Issue589TakeoverCleanSession1WillPublishedControlV311Test);
+    // Issue #580: a taken-over session's async ClientDisconnected must not
+    // remove the new connection's placeholder grants. Fixture:
+    // configs/issue580-acl-takeover (1928 / 5424, mock auth 19026).
+    suite.add(Issue580AclTakeoverSubCV311Test);
+    suite.add(Issue580AclTakeoverPubCV311Test);
+    suite.add(Issue580AclTakeoverSubUV311Test);
+    suite.add(Issue580AclTakeoverPubUV311Test);
+    suite.add(Issue580AclTakeoverEqStaticControlV311Test);
+    // Tree-entry leak guard for the #580 fix: normal disconnect and takeover
+    // cleanup must remove their own entries (no accumulating ACL tree).
+    suite.add(Issue580AclTreeNoLeakV311Test);
     suite
 }
 
@@ -1127,6 +1139,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue574_negative_pubrec_v5::*;
     use tests::functional::issue575_stray_puback_v5::*;
+    use tests::functional::issue580_acl_takeover::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
     use tests::functional::issue586_takeover_will_delay::*;
@@ -1496,6 +1509,9 @@ fn build_functional_v5_suite() -> TestSuite {
     // Issue #582: the v5 server-side keep-alive timer for Keep Alive < 6 s
     // must stay within 1.5 x Keep Alive like the v3.1.1 one.
     suite.add(Issue582SmallKeepaliveDeadlineV5Test);
+    // Issue #580: same placeholder-takeover reproduction over MQTT 5.0.
+    suite.add(Issue580AclTakeoverSubCV5Test);
+    suite.add(Issue580AclTakeoverPubCV5Test);
     // Issue #574: a v5 PUBREC with Reason Code >= 0x80 completes the QoS 2
     // delivery — broker MUST NOT send PUBREL and MUST release the out_inflight
     // slot. Positive control keeps < 0x80 (0x00 / 0x10) answered with PUBREL.
