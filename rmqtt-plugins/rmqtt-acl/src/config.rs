@@ -128,7 +128,8 @@ impl PluginConfig {
         D: Deserializer<'de>,
     {
         let json_rules = serde_json::Value::deserialize(deserializer)?;
-        Self::parse_rules(json_rules).map_err(de::Error::custom)
+        // `{:#}` keeps the reason, not only the outermost context.
+        Self::parse_rules(json_rules).map_err(|e| de::Error::custom(format!("{e:#}")))
     }
 
     /// Serializes the configuration to a JSON value.
@@ -572,18 +573,21 @@ fn parse_matcher(map: &serde_json::Map<String, Value>) -> Result<UserNameMatch> 
 }
 
 /// Parses the `user` condition with its `password` and `superuser` options;
-/// `None` if the rule has no `user`. Value types are checked by [`users_try_from`].
+/// `None` if the rule has no `user`. The types of the options are checked by
+/// [`users_try_from`].
 ///
 /// # Errors
 ///
-/// Returns an error if `password` or `superuser` is set without `user`.
+/// Returns an error if `user` is neither a string nor a map, or if `password`
+/// or `superuser` is set without `user`.
 fn username_try_from(map: &serde_json::Map<String, Value>, access: Access) -> Result<Option<User>> {
     let password = map.get("password").and_then(|v| v.as_str());
     let superuser = map.get("superuser").and_then(|v| v.as_bool());
     let name = match map.get("user") {
         Some(Value::String(name)) => UserNameMatch::Eq(UserName::from(name.as_str())),
         Some(Value::Object(matcher)) => parse_matcher(matcher)?,
-        _ => {
+        Some(_) => bail!("'user' must be a string or a map"),
+        None => {
             ensure!(password.is_none() && superuser.is_none(), "'password' and 'superuser' require 'user'");
             return Ok(None);
         }
@@ -1041,7 +1045,7 @@ mod tests {
     #[test]
     fn parse_errors_hide_password() {
         for rule in [json!({"password": SECRET}), json!(["allow", {"user": "u", "password": [SECRET]}])] {
-            let err = PluginConfig::parse_rules(json!([rule])).unwrap_err().to_string();
+            let err = format!("{:#}", PluginConfig::parse_rules(json!([rule])).unwrap_err());
             assert!(!err.contains(SECRET), "{err}");
         }
     }
@@ -1091,5 +1095,46 @@ mod tests {
         assert!(err(json!({ "user": {} })));
         assert!(err(json!({ "user": { "eq": "a", "prefix": "a" } })));
         assert!(err(json!({ "user": { "prefix": 1 } })));
+    }
+
+    #[test]
+    fn mistyped_user_is_reported_as_such() {
+        let err = |cfg: Value| {
+            let rules = json!({ "rules": [["allow", cfg, "connect"]] });
+            serde_json::from_value::<PluginConfig>(rules).unwrap_err().to_string()
+        };
+        for user in [json!(1), json!(null), json!(true), json!(["a"])] {
+            let err = err(json!({ "user": user, "password": SECRET, "superuser": true }));
+            assert!(err.contains("'user' must be a string or a map"), "{err}");
+            assert!(!err.contains(SECRET), "{err}");
+        }
+        let err = err(json!({ "password": SECRET }));
+        assert!(err.contains("'password' and 'superuser' require 'user'"), "{err}");
+    }
+
+    #[test]
+    fn prefix_with_options_and_deny() {
+        let check = |rule: Value, username: &str, password: Option<&str>| {
+            let id = Id::new(1, 0, None, None, ClientId::from("c"), Some(UserName::from(username)));
+            let password = password.map(|p| Password::from(p.to_owned()));
+            let rule = Rule::try_from(&rule).unwrap();
+            let allow = matches!(rule.access, Access::Allow);
+            rule.hit(&id, password.as_ref(), None, allow)
+        };
+
+        let rule = json!(["allow", { "user": { "prefix": "dev-" }, "password": "p" }]);
+        assert_eq!(check(rule.clone(), "dev-1", Some("p")), (true, false));
+        assert_eq!(check(rule.clone(), "dev-1", Some("wrong")), (false, false));
+        assert_eq!(check(rule.clone(), "dev-1", None), (false, false));
+        assert_eq!(check(rule, "ops-1", Some("p")), (false, false));
+
+        let rule = json!(["allow", { "user": { "prefix": "dev-" }, "superuser": true }]);
+        assert_eq!(check(rule.clone(), "dev-1", None), (true, true));
+        assert_eq!(check(rule, "ops-1", None), (false, false));
+
+        let rule = json!(["deny", { "user": { "prefix": "dev-" } }, "publish", ["#"]]);
+        assert!(matches!(Rule::try_from(&rule).unwrap().access, Access::Deny));
+        assert_eq!(check(rule.clone(), "dev-1", None), (true, false));
+        assert_eq!(check(rule, "ops-1", None), (false, false));
     }
 }
