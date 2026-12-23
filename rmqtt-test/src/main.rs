@@ -1157,6 +1157,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue574_negative_pubrec_v5::*;
     use tests::functional::issue575_stray_puback_v5::*;
+    use tests::functional::issue577_overlap_sub_qos_v5::*;
     use tests::functional::issue579_acl_placeholder::*;
     use tests::functional::issue580_acl_takeover::*;
     use tests::functional::issue582_small_keepalive_window::*;
@@ -1544,6 +1545,17 @@ fn build_functional_v5_suite() -> TestSuite {
     // not complete the QoS 2 exchange or replenish the Receive Maximum quota.
     suite.add(Issue575StrayPubackNoAckControlV5Test);
     suite.add(Issue575StrayPubackDoesNotCompleteQos2V5Test);
+    // Issue #577: [MQTT-3.3.4-2] overlapping MQTT v5.0 subscriptions must
+    // deliver at the maximum QoS of all matching subscriptions (capped by the
+    // publish QoS). Six angles: canonical exact + `#`, `+` wildcard, three
+    // overlapping filters in both subscription orders, publish QoS ceiling,
+    // Subscription Identifier merging, and two overlapping shared groups.
+    suite.add(Issue577OverlapMaxQosV5Test);
+    suite.add(Issue577OverlapSingleLevelWildcardV5Test);
+    suite.add(Issue577OverlapMultiTierV5Test);
+    suite.add(Issue577OverlapPublishQosCeilingV5Test);
+    suite.add(Issue577OverlapSubscriptionIdsV5Test);
+    suite.add(Issue577OverlapSharedGroupsV5Test);
     // Issue #596: [MQTT-3.1.2-24] Maximum Packet Size bounds the total packet
     // size (fixed header + Remaining Length). A forwarded PUBLISH of exactly
     // the client's limit (or 1-3 bytes below it) is currently discarded as too

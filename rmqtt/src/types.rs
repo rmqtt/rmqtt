@@ -505,9 +505,11 @@ impl std::convert::From<SubscriptioRelationsCollector> for SubRelations {
     #[inline]
     fn from(collector: SubscriptioRelationsCollector) -> Self {
         let mut subs = collector.v3_rels;
-        subs.extend(collector.v5_rels.into_iter().map(|(clientid, (topic_filter, opts, sub_ids, group))| {
-            (topic_filter, clientid, opts, sub_ids, group)
-        }));
+        subs.extend(collector.v5_rels.into_iter().map(
+            |((clientid, _), (topic_filter, opts, sub_ids, group))| {
+                (topic_filter, clientid, opts, sub_ids, group)
+            },
+        ));
         subs
     }
 }
@@ -518,8 +520,12 @@ pub type SubscriptioRelationsCollectorMap = HashMap<NodeId, SubscriptioRelations
 #[derive(Debug, Default)]
 pub struct SubscriptioRelationsCollector {
     v3_rels: Vec<SubRelation>,
+    /// MQTT v5.0 matches are deduplicated per `(ClientId, SharedGroup)` so a
+    /// single copy can carry all matching Subscription Identifiers. Overlapping
+    /// filters from different shared groups (or a shared and a non-shared
+    /// subscription) are separate subscriptions and must not be collapsed.
     v5_rels: HashMap<
-        ClientId,
+        (ClientId, Option<SharedGroup>),
         (TopicFilter, SubscriptionOptions, Option<Vec<SubscriptionIdentifier>>, Option<SharedGroupType>),
     >,
 }
@@ -537,14 +543,21 @@ impl SubscriptioRelationsCollector {
             self.v3_rels.push((topic_filter.clone(), client_id, opts, None, group));
         } else {
             //MQTT V5: Subscription Identifiers
+            let group_key = group.as_ref().map(|(group, _, _)| group.clone());
             self.v5_rels
-                .entry(client_id)
-                .and_modify(|(_, _, sub_ids, _)| {
+                .entry((client_id, group_key))
+                .and_modify(|(_, existing_opts, sub_ids, _)| {
+                    // [MQTT-3.3.4-2]: a single copy MUST be delivered with the
+                    // maximum QoS of all matching subscriptions.
+                    existing_opts.merge_matching(&opts);
                     if let Some(sub_id) = opts.subscription_identifier() {
-                        if let Some(sub_ids) = sub_ids {
-                            sub_ids.push(sub_id)
-                        } else {
-                            *sub_ids = Some(vec![sub_id]);
+                        match sub_ids {
+                            Some(sub_ids) => {
+                                if !sub_ids.contains(&sub_id) {
+                                    sub_ids.push(sub_id)
+                                }
+                            }
+                            None => *sub_ids = Some(vec![sub_id]),
                         }
                     }
                 })
@@ -733,6 +746,22 @@ impl SubscriptionOptions {
         match self {
             SubscriptionOptions::V3(opts) => opts.limit_subs.is_some(),
             SubscriptionOptions::V5(opts) => opts.limit_subs.is_some(),
+        }
+    }
+
+    /// Merges another overlapping matching subscription into this one for the
+    /// single-copy MQTT v5.0 delivery path [MQTT-3.3.4-2].
+    ///
+    /// The effective QoS becomes the maximum of both subscriptions, and
+    /// `Retain As Published` stays enabled if either subscription requested
+    /// it.
+    #[inline]
+    pub fn merge_matching(&mut self, other: &SubscriptionOptions) {
+        if other.qos().value() > self.qos().value() {
+            self.set_qos(other.qos());
+        }
+        if let (SubscriptionOptions::V5(this), SubscriptionOptions::V5(other)) = (self, other) {
+            this.retain_as_published |= other.retain_as_published;
         }
     }
 
