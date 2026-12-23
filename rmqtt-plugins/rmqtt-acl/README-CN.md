@@ -70,7 +70,10 @@ rules = [
 |------|------|
 | `"all"` | 匹配任意客户端 |
 | `{ user = "username" }` | 按用户名匹配 |
+| `{ user = { eq = "username" } }` | 与 `{ user = "username" }` 相同 |
+| `{ user = { prefix = "dev-" } }` | 匹配以 `dev-` 开头的用户名（前缀不能为空）。此时 `password`/`superuser` 对**所有**匹配的用户名生效 |
 | `{ ipaddr = "127.0.0.1" }` | 按 IP 地址匹配 |
+| `{ ipaddr = "192.168.1.0/24" }` | 按 CIDR 网段匹配（IPv4 或 IPv6） |
 | `{ clientid = "client123" }` | 按客户端 ID 匹配 |
 
 **`<动作>`**：
