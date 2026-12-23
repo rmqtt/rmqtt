@@ -253,6 +253,64 @@ impl Topic {
         matches!(self, topic.as_ref().split('/'))
     }
 
+    /// Check whether this filter matches a concrete topic name with the same
+    /// semantics as the router's `TopicTree`.
+    ///
+    /// Unlike [`Topic::matches`], which keeps its historical behaviour for
+    /// existing callers, this method mirrors the trie matcher:
+    /// - a `$`-prefixed level is isolated only at the root, so `#` / `+` below
+    ///   the root match `$`-prefixed levels like any other level;
+    /// - `+` consumes exactly one level and `#` consumes the rest (including
+    ///   zero levels), with no early exit that ignores remaining topic levels;
+    /// - an empty filter level (`Blank`) matches only an empty topic level.
+    #[inline]
+    pub fn matches_name(&self, topic: &Topic) -> bool {
+        let mut levels = topic.0.iter();
+        for (depth, level) in self.0.iter().enumerate() {
+            match level {
+                Level::MultiWildcard => {
+                    // `#` matches the rest, including zero levels; only a root
+                    // wildcard is isolated from a `$`-prefixed first level.
+                    return !(depth == 0 && topic.0.first().is_some_and(Level::is_metadata));
+                }
+                Level::SingleWildcard => {
+                    let Some(topic_level) = levels.next() else {
+                        return false;
+                    };
+                    if depth == 0 && topic_level.is_metadata() {
+                        return false;
+                    }
+                }
+                _ => {
+                    let Some(topic_level) = levels.next() else {
+                        return false;
+                    };
+                    if topic_level != level {
+                        return false;
+                    }
+                }
+            }
+        }
+        levels.next().is_none()
+    }
+
+    /// Check whether this filter covers `requested`: every topic name matched
+    /// by `requested` is also matched by `self`.
+    ///
+    /// This is the filter-containment counterpart of [`Topic::matches`], used
+    /// when a SUBSCRIBE filter may itself contain wildcards. It has the same
+    /// wildcard and root-`$` isolation semantics as the router trie: `#` covers
+    /// zero or more remaining levels, `+` covers exactly one level, and a root
+    /// wildcard never covers a `$`-prefixed first level. A rule ending in `+`
+    /// does not cover a request ending in `#`.
+    #[inline]
+    pub fn covers(&self, requested: &Topic) -> bool {
+        if requested.0.is_empty() {
+            return false;
+        }
+        covers_levels(&self.0, &requested.0, 0)
+    }
+
     /// Convert the topic to a string, optionally ignoring the first `n` levels.
     ///
     /// # Example
@@ -270,6 +328,52 @@ impl Topic {
     pub fn to_string_skip(&self, skip: usize) -> String {
         self.0.iter().skip(skip).map(|lvl| lvl.to_string()).collect::<Vec<_>>().join("/")
     }
+}
+
+/// Stateless filter-containment check matching `trie::covers_filter_impl`:
+/// `rule` covers `requested` when every topic name matched by `requested` is
+/// also matched by `rule`.
+fn covers_levels(rule: &[Level], requested: &[Level], depth: usize) -> bool {
+    if requested.is_empty() {
+        // The rule ends here, or is `prefix/#` covering the parent topic.
+        return rule.is_empty() || (rule.len() == 1 && std::matches!(rule[0], Level::MultiWildcard));
+    }
+    let Some(first) = rule.first() else {
+        return false;
+    };
+
+    let q0 = &requested[0];
+    let root_meta = depth == 0 && std::matches!(q0, Level::Metadata(_));
+
+    // `#` covers every remaining suffix, including zero extra levels, except
+    // `$`-prefixed names at the root.
+    if std::matches!(first, Level::MultiWildcard) {
+        return !root_meta;
+    }
+
+    // Root `+/#` and `#` cover the same non-`$` topic names: a topic name has
+    // at least one level for `+` to consume and `#` matches the rest.
+    if depth == 0 && requested.len() == 1 && std::matches!(q0, Level::MultiWildcard) {
+        return rule.len() == 2
+            && std::matches!(rule[0], Level::SingleWildcard)
+            && std::matches!(rule[1], Level::MultiWildcard);
+    }
+
+    // `+` covers exactly one requested level; it cannot cover a requested `#`
+    // (arbitrary depth) or, at the root, a `$`-prefixed level.
+    if std::matches!(first, Level::SingleWildcard) {
+        if std::matches!(q0, Level::MultiWildcard) || root_meta {
+            return false;
+        }
+        return covers_levels(&rule[1..], &requested[1..], depth + 1);
+    }
+
+    // Concrete rule levels match only the identical concrete requested level:
+    // a `+`/`#` request spans more names than a literal allows.
+    if std::matches!(q0, Level::SingleWildcard | Level::MultiWildcard) {
+        return false;
+    }
+    first == q0 && covers_levels(&rule[1..], &requested[1..], depth + 1)
 }
 
 /// Check whether `topic` can be used as a PUBLISH **topic name**.
@@ -985,6 +1089,77 @@ mod tests {
         assert!(!Topic::from_str("+/a").unwrap().matches_str("$SYS/a"));
         assert!(!Topic::from_str("a/+/b").unwrap().matches_str("a/$x/b"));
         assert!(!Topic::from_str("a/#").unwrap().matches_str("a/$b"));
+    }
+
+    #[test]
+    fn matches_name_agrees_with_topic_tree() {
+        use crate::trie::TopicTree;
+
+        let filters = [
+            "a", "a/b", "a/#", "a/+", "a/+/b", "a/+/#", "+", "#", "+/#", "+/+", "+/a", "+/a/#", "$SYS/#",
+            "$SYS/+", "/+", "/#", "/a", "a//b", "a//+", "a/+/+", "a/$x", "a/+/$x",
+        ];
+        let topics = [
+            "a",
+            "a/b",
+            "a/b/c",
+            "a/",
+            "a//b",
+            "a/x",
+            "a/x/y",
+            "a/$x",
+            "a/$x/y",
+            "a/x/$y",
+            "/a",
+            "/x/y",
+            "$SYS",
+            "$SYS/a",
+            "$SYS/$x",
+            "foo/$bar",
+            "foo/alice/x",
+            "homie/alice/$state",
+            "homie/alice/$state/extra",
+            "dev/alice/$foo",
+            "dev/alice/$foo/bar",
+        ];
+
+        for filter in filters {
+            let f = Topic::from_str(filter).unwrap();
+            let mut tree: TopicTree<usize> = TopicTree::default();
+            tree.insert(&f, 1);
+            for topic in topics {
+                let t = Topic::from_str(topic).unwrap();
+                assert_eq!(f.matches_name(&t), tree.is_match(&t), "filter `{filter}` topic `{topic}`");
+            }
+        }
+    }
+
+    #[test]
+    fn matches_name_keeps_trie_edge_cases() {
+        let m = |filter: &str, topic: &str| {
+            Topic::from_str(filter).unwrap().matches_name(&Topic::from_str(topic).unwrap())
+        };
+
+        // `$` levels below the root are ordinary levels for `#` and `+`.
+        assert!(m("homie/alice/#", "homie/alice/$state"));
+        assert!(m("homie/alice/#", "homie/alice/$state/extra"));
+        assert!(m("a/+/b", "a/$x/b"));
+        assert!(m("dev/alice/+", "dev/alice/$foo"));
+        assert!(!m("dev/alice/+", "dev/alice/$foo/bar"));
+        assert!(m("dev/alice/+/#", "dev/alice/$foo/bar"));
+
+        // Root wildcards still do not match `$`-prefixed names.
+        assert!(!m("#", "$SYS"));
+        assert!(!m("#", "$SYS/a"));
+        assert!(!m("+", "$SYS/a"));
+        assert!(!m("+/a", "$SYS/a"));
+        assert!(m("$SYS/#", "$SYS/$x"));
+
+        // Blank levels are exact, not wildcards.
+        assert!(m("/alice/#", "/alice/x"));
+        assert!(!m("/alice/#", "foo/alice/x"));
+        assert!(m("dev//alice/#", "dev//alice/x"));
+        assert!(!m("dev//alice/#", "dev/anything/alice/x"));
     }
 
     /// A `$` *inside* a level is an ordinary character: only a level that *begins*

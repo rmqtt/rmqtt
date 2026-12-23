@@ -1,0 +1,89 @@
+##--------------------------------------------------------------------
+## rmqttd config — GitHub issue #579 (rmqtt-acl placeholder leftovers
+## from #572: `tree` entries outlive a missed disconnect, and the
+## `build_placeholders` spawn races the client's first SUBSCRIBE/PUBLISH)
+##
+## The fixture pairs `rmqtt-acl` (placeholder rules) with `rmqtt-auth-http`
+## (a mock auth/ACL backend served by the test on 127.0.0.1:19027) so that
+## the residue cases can park the old session's teardown deterministically
+## (its Will publish ACL check is held open until the test releases it).
+##
+## The `padNNNN/%c/#` allow rule after `["deny", "all"]` is unreachable for
+## ACL decisions (the deny wins first) but is still expanded by
+## `build_placeholders` for every connection. It widens the window between
+## `ClientConnected` returning and the expansion finishing so the first-packet
+## race is reproducible instead of depending on machine scheduling luck.
+##
+## Ports: MQTT 1929 / gRPC 5425 / mock auth backend 19027. The fixture owns
+## them; neighbours end at 1928/5424 (issue580) and the mock ports are in the
+## 19018+ range (19018 issue-acl-core-placeholder, 19026 issue580).
+##
+## `plugins.dir` / `log.dir` carry placeholders: `tests::fixture_config()`
+## copies this directory into `target/test-fixtures/issue579-acl-placeholder/`
+## and substitutes absolute paths.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+## File + debug: the residue/leak cases read the `rule.topics.tree`
+## expansion listings from this log to assert whether stale entries are
+## still present in the ACL rule tree.
+log.to = "file"
+log.level = "debug"
+log.dir = "@@LOG_DIR@@"
+log.file = "issue579-acl-placeholder.log"
+
+##--------------------------------------------------------------------
+## Plugins
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = ["rmqtt-acl", "rmqtt-auth-http"]
+plugins.disabled_default_startups = ["rmqtt-http-api"]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5425"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1929"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = false
+listener.tcp.external.session_expiry_interval = "2h"
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

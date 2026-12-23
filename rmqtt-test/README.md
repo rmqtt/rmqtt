@@ -220,6 +220,10 @@ configs/
   issue580-acl-takeover/     # issue #580: placeholder tree entries owned by
                              # session.id; auth-http mock parks the old Will
                              # ACL check (1928 / 5424, mock auth 19026)
+  issue579-acl-placeholder/  # issue #579: placeholder residue/leak fixture
+                             # (1929 / 5425, mock auth 19027)
+  issue579-acl-race/         # issue #579: placeholder first-packet race fixture
+                             # (1927 / 5426, rmqtt-acl only)
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -277,7 +281,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (185 cases) — MQTT 3.1.1
+### `functional_v311` (194 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -304,9 +308,10 @@ and boundary scenarios:
 | Topic rewrite (`plugin-topic-rewrite`) | `plugin_topic_rewrite_publish_action` — a PUBLISH to `rw/pub/a/b` reaches subscribers as `rw/out/a/b` and no longer routes on the original topic; `plugin_topic_rewrite_subscribe_action` — `rw/sub/old/y` and its `$share/g/rw/sub/old/y` form are both rewritten to `rw/sub/new/y` (the hook sees the filter with `$share/<group>/` already stripped) |
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
-| Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder tree entries (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new expansion is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — tree-entry leak guard: after normal disconnect and takeover disconnect, an observer's `rule.topics.tree` debug listing must contain its own and a live witness's branches but no earlier `%c`/`%u` branches |
+| Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder grants (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new connection is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — stateless placeholder matching guard: no connection may insert a placeholder branch into `rule.topics.tree` (only the static `static/#` control branch is visible) |
+| Issue #579 (`issue579-acl-placeholder` / `issue579-acl-race`) | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` — the first SUBSCRIBE/PUBLISH right after CONNACK must not race placeholder expansion (pipelined raw TCP and immediate client, no settle); `issue579_disconnect_before_expansion_no_leak_v311` — abortive close during handshake must leave no placeholder tree entries; `issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` — no stale `%u` tree entry or over-grant across a same-ClientId takeover; `issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` — stateless wildcard placeholder matching preserves `+` vs `#`, root `$` isolation and parent-topic semantics; `issue579_settled_control_v311` positive control |
 
-### `functional_v5` (171 cases) — MQTT 5.0
+### `functional_v5` (173 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -339,6 +344,7 @@ and boundary scenarios:
 | Follow-up to #594 (retained-on-subscribe Subscription Identifier) | `retain_sub_id_v5` — a retained message delivered on SUBSCRIBE must carry the matching subscription's Subscription Identifier [MQTT-3.3.4-3]: after a retained QoS 1 PUBLISH is stored, S1 (plain) must receive it with no identifier and S2 (identifier 7) must receive `[7]`; a live non-retained control publish on the same topic asserts `[7]` already works there. Cluster variants live in `functional_v5_cluster` |
 | Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) / `issue582_small_keepalive_deadline_v5` (issue #582: the v5 server-side keep-alive timer for KA < 6 s also closes within 1.5 x KA) |
 | Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` — the placeholder-tree takeover race over MQTT 5.0 (SUBSCRIBE and PUBLISH); same deterministic Will-ACL park as the v3.1.1 cases |
+| Issue #579 (`issue579-acl-race`) | `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5` — the first SUBSCRIBE/PUBLISH race over MQTT 5.0 (pipelined raw TCP) |
 | Message lifecycle (issue #513) | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] — FIXED, now PASSing (the outgoing Message Expiry Interval is decremented by the time spent in the retain store); `message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] — FIXED, now PASSing (an `UnComplete` exchange is no longer deleted by Message Expiry); `oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] — FIXED, now PASSing; see the note below |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable` (executed in the `functional_v5@retain-disabled` sub-suite) |
 | Flapping protection (the `flapping` config) | `flapping_ban_v5` — the first 3 CONNECTs are all answered 0x00; from the 4th on the connection is refused with **0x8A** (Banned) and `$SYS/brokers/{node}/flapping/banned` carries a notice with `"dimension":"clientid"` and `"count":4`; once `ban_time` lapses a single CONNECT goes through (which proves the offending window was discarded, i.e. no "release then instant re-ban") |
@@ -356,8 +362,8 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 171 cases: the default-config group runs 143 of them and
-> the other 28 need a different broker config, so they are split into fifteen
+> `functional_v5` totals 173 cases: the default-config group runs 143 of them and
+> the other 30 need a different broker config, so they are split into sixteen
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
@@ -369,10 +375,12 @@ and boundary scenarios:
 > `functional_v5@issue-acl-placeholder` (1),
 > `functional_v5@issue-acl-placeholder-user` (1),
 > `functional_v5@issue-session-takeover` (3) (the security-report
-> reproductions described below) and `functional_v5@issue580-acl-takeover` (2,
-> the issue #580 placeholder-tree takeover cases).
+> reproductions described below), `functional_v5@issue580-acl-takeover` (2,
+> the issue #580 placeholder-tree takeover cases) and
+> `functional_v5@issue579-acl-race` (2, the issue #579 placeholder
+> first-packet race/leak cases).
 > A full `--suites functional_v5` run reports
-> `Total: 171 | Passed: 162 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 173 | Passed: 164 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > — all four issue #585 cases pass after the fix; the issue #586 case
 > (`issue586_takeover_old_sei0_delayed_will_published_control_v5`) is a positive
 > control — an old SEI=0 session ends on takeover, so its delayed Will is
@@ -728,3 +736,19 @@ rmqtt-test/
 ## 📄 License
 
 MIT OR Apache-2.0
+
+> **Issue #579 follow-up (2026-12-23).** Placeholder rules (`%c`, `%u`) are
+> now matched per request (stateless, like `eq_placeholders`) instead of being
+> expanded into the rule's `TopicTree` on `ClientConnected`; there is no spawn
+> to race the first packet and no per-connection tree entry to clean up. Cases:
+> `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` /
+> `issue579_first_subscribe_immediate_client_v311` /
+> `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5`,
+> `issue579_tree_residue_not_reclaimed_v311`,
+> `issue579_disconnect_before_expansion_no_leak_v311`,
+> `issue579_u_residue_isolation_v311`,
+> `issue579_placeholder_covers_filter_v311`,
+> `issue579_placeholder_publish_parent_match_v311` and the settled control
+> `issue579_settled_control_v311`; unit tests in
+> `rmqtt-plugins/rmqtt-acl/src/config.rs` cover stateless matching, filter
+> containment and load-time template validation.

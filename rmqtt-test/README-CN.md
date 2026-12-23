@@ -200,6 +200,10 @@ configs/
                              # `news/#` 订阅请求（1942 / 5442）
   issue580-acl-takeover/     # issue #580：占位符 tree 条目归属 session.id；
                              # auth-http mock 挂起旧 Will ACL 检查（1928 / 5424，mock 19026）
+  issue579-acl-placeholder/  # issue #579：占位符残留/泄漏夹具
+                             # （1929 / 5425，mock auth 19027）
+  issue579-acl-race/         # issue #579：占位符首包竞态夹具
+                             # （1927 / 5426，仅 rmqtt-acl）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -249,7 +253,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（185 个用例）— MQTT 3.1.1
+### functional_v311（194 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -276,9 +280,10 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 主题重写（`plugin-topic-rewrite`） | `plugin_topic_rewrite_publish_action` —— 发布到 `rw/pub/a/b` 后订阅方收到的是 `rw/out/a/b`，原主题不再路由；`plugin_topic_rewrite_subscribe_action` —— `rw/sub/old/y` 与其 `$share/g/rw/sub/old/y` 形态都被重写为 `rw/sub/new/y`（hook 拿到的 filter 已剥掉 `$share/<group>/`） |
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
-| Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符 tree 条目（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接展开已完成；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 树条目泄漏看门：普通断开与接管断开后，observer 的 `rule.topics.tree` debug 列表必须含自身与活跃 witness 的分支，且不得含之前的 `%c`/`%u` 分支 |
+| Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符授权（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接已生效；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 无状态占位符匹配看门：任何连接都不得向 `rule.topics.tree` 写入占位符分支（只可见静态 `static/#` 对照分支） |
+| Issue #579（`issue579-acl-placeholder` / `issue579-acl-race`） | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` —— 收到 CONNACK 后的首包 SUBSCRIBE/PUBLISH 不得与占位符展开竞态（原始 TCP 流水线 + 普通客户端无等待）；`issue579_disconnect_before_expansion_no_leak_v311` —— 握手期间 abortive close 不得残留占位符树条目；`issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` —— 同 ClientId 接管不产生陈旧 `%u` 树条目或越权；`issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` —— 无状态通配符占位符匹配保持 `+` 不覆盖 `#`、根 `$` 隔离与父级 topic 语义；`issue579_settled_control_v311` 正控 |
 
-### functional_v5（171 个用例）— MQTT 5.0
+### functional_v5（173 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -309,6 +314,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | Issue #593（共享订阅上的 No Local） | `issue593_no_local_shared_v5` —— 对 `$share/<group>/<topic>` 设置 No Local = 1 属于协议错误 [MQTT-3.8.3-4]，必须返回 DISCONNECT 0x82 并关闭连接 [MQTT-4.13.1-1]；正控为同一共享 filter 且 No Local = 0、以及普通 filter 且 No Local = 1，二者均应被授予 |
 | Keep Alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option`（仅 Linux，其他平台跳过）/ `issue582_small_keepalive_deadline_v5`（issue #582：KA < 6s 时 v5 服务端保活定时器同样在 1.5 倍 KA 内关闭） |
 | Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` —— 占位符 tree 接管竞态的 MQTT 5.0 面（订阅与发布）；同一个 Will ACL 挂起机制 |
+| Issue #579（`issue579-acl-race`） | `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5` —— MQTT 5.0 首包 SUBSCRIBE/PUBLISH 竞态（原始 TCP 流水线） |
 | 消息生命周期（issue #513） | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] —— **已修复并转为 PASS**（发出的 `Message Expiry Interval` 会扣除其在保留存储中的停留时间）；`message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] —— **已修复并转为 PASS**（未完成的 QoS 2 交换不再被消息过期删除）；`oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] —— 同一缺陷在「排队投递」与「保留消息」两条路径上的表现，**已修复并转为 PASS**；见下方说明 |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable`（在 `functional_v5@retain-disabled` 子套件中真正执行） |
 | 连接抖动防护（`flapping` 配置） | `flapping_ban_v5` —— 前 3 次 CONNECT 全部 0x00；第 4 次起被拒并返回 **0x8A**（Banned），同时 `$SYS/brokers/{node}/flapping/banned` 收到 `"dimension":"clientid"` / `"count":4` 的通告；等待 `ban_time` 到期后一次连接即通过（验证触发封禁时已丢弃窗口，不会「解封即复封」） |
@@ -324,8 +330,8 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 171 个用例：默认配置组运行其中 143 个，其余 28 个因需要不同的
-> broker 配置，构建时按配置拆分为 15 个子套件（见上方「Broker 配置」章节）：
+> functional_v5 共 173 个用例：默认配置组运行其中 143 个，其余 30 个因需要不同的
+> broker 配置，构建时按配置拆分为 16 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
 > `functional_v5@flapping`（2）、`functional_v5@flapping-order`（1）、
@@ -334,10 +340,11 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue558-restore-granted`（4）、
 > `functional_v5@issue-acl-placeholder`（1）、
 > `functional_v5@issue-acl-placeholder-user`（1）与
-> `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例），
-> 以及 `functional_v5@issue580-acl-takeover`（2，issue #580 占位符 tree 接管用例）。
+> `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）、
+> `functional_v5@issue580-acl-takeover`（2，issue #580 占位符 tree 接管用例），
+> 以及 `functional_v5@issue579-acl-race`（2，issue #579 占位符首包竞态/泄漏用例）。
 > 全量 `--suites functional_v5` 的汇总为
-> `Total: 171 | Passed: 162 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 173 | Passed: 164 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
 > —— issue #585 的 4 个用例在修复后全部通过；issue #586 用例
 > （`issue586_takeover_old_sei0_delayed_will_published_control_v5`）已改为正控：
 > 旧 SEI=0 会话在接管理结束，延迟 Will 必须发布（MQTT 5.0 3.1.4 非规范注）；issue #589 的
@@ -613,3 +620,17 @@ rmqtt-test/
 ## 📄 许可证
 
 MIT OR Apache-2.0
+
+> **issue #579 跟进（2026-12-23）**：占位符规则（`%c`、`%u`）改为请求时无状态匹配
+> （与 `eq_placeholders` 一致），不再在 `ClientConnected` 展开写入规则 `TopicTree`，
+> 因此没有首包竞态，也没有按连接残留的树条目需要清理。用例：
+> `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` /
+> `issue579_first_subscribe_immediate_client_v311` /
+> `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5`、
+> `issue579_tree_residue_not_reclaimed_v311`、
+> `issue579_disconnect_before_expansion_no_leak_v311`、
+> `issue579_u_residue_isolation_v311`、
+> `issue579_placeholder_covers_filter_v311`、
+> `issue579_placeholder_publish_parent_match_v311` 以及正控
+> `issue579_settled_control_v311`；`rmqtt-plugins/rmqtt-acl/src/config.rs` 单测覆盖
+> 无状态匹配、filter 覆盖与加载期模板校验。

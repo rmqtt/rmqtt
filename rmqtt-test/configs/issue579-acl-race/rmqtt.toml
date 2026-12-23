@@ -1,0 +1,55 @@
+##--------------------------------------------------------------------
+## rmqttd config — GitHub issue #579 first-packet race fixture
+##
+## A lean `rmqtt-acl`-only broker (no `rmqtt-auth-http`): the auth/ACL
+## HTTP round-trip used by the residue fixture would delay the first
+## SUBSCRIBE/PUBLISH ACL check long enough for the spawned placeholder
+## expansion to finish and mask the race. Here the ACL decision is purely
+## in-process and immediately follows the packet read.
+##
+## Ports: MQTT 1927 / gRPC 5426. Neighbours: issue580 owns 1928/5424,
+## the residue fixture `issue579-acl-placeholder` owns 1929/5425.
+##--------------------------------------------------------------------
+
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+## info: no per-placeholder debug logging, so the pad rule's cost is the
+## parse/insert work itself rather than file I/O.
+log.to = "console"
+log.level = "info"
+log.dir = "@@LOG_DIR@@"
+log.file = "issue579-acl-race.log"
+
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = ["rmqtt-acl"]
+plugins.disabled_default_startups = ["rmqtt-http-api"]
+
+rpc.server_addr = "0.0.0.0:5426"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+listener.tcp.external.addr = "127.0.0.1:1927"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = false
+listener.tcp.external.session_expiry_interval = "2h"
+
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

@@ -39,6 +39,7 @@ pub mod issue573_sei0_takeover;
 pub mod issue574_negative_pubrec_v5;
 pub mod issue575_stray_puback_v311;
 pub mod issue575_stray_puback_v5;
+pub mod issue579_acl_placeholder;
 pub mod issue580_acl_takeover;
 pub mod issue582_small_keepalive_window;
 pub mod issue585_disconnect_sei0_takeover;

@@ -489,6 +489,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::flapping_v311::*;
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue575_stray_puback_v311::*;
+    use tests::functional::issue579_acl_placeholder::*;
     use tests::functional::issue580_acl_takeover::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue589_takeover_will_v311::*;
@@ -831,6 +832,23 @@ fn build_functional_v311_suite() -> TestSuite {
     // Tree-entry leak guard for the #580 fix: normal disconnect and takeover
     // cleanup must remove their own entries (no accumulating ACL tree).
     suite.add(Issue580AclTreeNoLeakV311Test);
+    // Issue #579 (leftovers from #572): the `ClientConnected` expansion is
+    // spawned, so the first SUBSCRIBE/PUBLISH can race it; and tree entries
+    // from a missed/not-yet-run ClientDisconnected outlive a later
+    // same-ClientId lifecycle. Fixture: configs/issue579-acl-placeholder
+    // (1929 / 5425, mock auth 19027, padded placeholder rule for the race).
+    suite.add(Issue579FirstSubscribeRaceV311Test);
+    suite.add(Issue579FirstPublishRaceV311Test);
+    suite.add(Issue579FirstSubscribeImmediateClientV311Test);
+    suite.add(Issue579SettledControlV311Test);
+    suite.add(Issue579UResidueIsolationV311Test);
+    suite.add(Issue579TreeResidueNotReclaimedV311Test);
+    suite.add(Issue579DisconnectBeforeExpansionNoLeakV311Test);
+    // Plan-B stateless wildcard-placeholder matching coverage: filter
+    // containment (`+` vs `#`, root `$` isolation) and PUBLISH parent-topic
+    // matching, on the same lean race fixture.
+    suite.add(Issue579PlaceholderCoversFilterV311Test);
+    suite.add(Issue579PlaceholderPublishParentMatchV311Test);
     suite
 }
 
@@ -1139,6 +1157,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue574_negative_pubrec_v5::*;
     use tests::functional::issue575_stray_puback_v5::*;
+    use tests::functional::issue579_acl_placeholder::*;
     use tests::functional::issue580_acl_takeover::*;
     use tests::functional::issue582_small_keepalive_window::*;
     use tests::functional::issue585_disconnect_sei0_takeover::*;
@@ -1512,6 +1531,9 @@ fn build_functional_v5_suite() -> TestSuite {
     // Issue #580: same placeholder-takeover reproduction over MQTT 5.0.
     suite.add(Issue580AclTakeoverSubCV5Test);
     suite.add(Issue580AclTakeoverPubCV5Test);
+    // Issue #579: same first-SUBSCRIBE/PUBLISH race over MQTT 5.0.
+    suite.add(Issue579FirstSubscribeRaceV5Test);
+    suite.add(Issue579FirstPublishRaceV5Test);
     // Issue #574: a v5 PUBREC with Reason Code >= 0x80 completes the QoS 2
     // delivery — broker MUST NOT send PUBREL and MUST release the out_inflight
     // slot. Positive control keeps < 0x80 (0x00 / 0x10) answered with PUBREL.

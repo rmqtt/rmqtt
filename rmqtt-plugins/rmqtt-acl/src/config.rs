@@ -17,7 +17,6 @@ use serde_json::{self, Value};
 use tokio::sync::RwLock;
 
 use rmqtt::topic::is_literal_topic_level;
-use rmqtt::trie::{VecToString, VecToTopic};
 use rmqtt::{
     hook::Priority,
     trie::TopicTree,
@@ -162,40 +161,6 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// Adds a topic filter owned by the given connection identity to this
-    /// rule's topic tree.
-    #[inline]
-    pub async fn add_topic_filter(&self, topic_filter: &str, owner: Id) -> Result<()> {
-        let t = Topic::from_str(topic_filter)?;
-        self.topics.tree.write().await.insert(&t, Some(owner));
-        Ok(())
-    }
-
-    /// Removes the tree entries matching `topic` that are owned by `owner`.
-    ///
-    /// Ownership is the full connection `Id`, not only the ClientId: a
-    /// takeover creates a new connection `Id` for the same ClientId, so the
-    /// old connection's teardown cannot remove the new connection's entries.
-    #[inline]
-    pub async fn remove_topic(&self, topic: &str, owner: &Id) -> Result<()> {
-        let mut topics = Vec::new();
-        {
-            let t = Topic::from_str(topic)?;
-            for (topic_levels, owners) in self.topics.tree.read().await.matches(&t).iter() {
-                for entry_owner in owners.iter() {
-                    if entry_owner.as_ref() == Some(owner) {
-                        topics.push(topic_levels.to_topic());
-                    }
-                }
-            }
-        }
-        let owner = Some(owner.clone());
-        for topic in topics {
-            self.topics.tree.write().await.remove(&topic, &owner);
-        }
-        Ok(())
-    }
-
     /// Checks whether all user conditions in this rule are satisfied by the
     /// given client `id`.
     ///
@@ -396,9 +361,8 @@ pub struct Topics {
     /// at authorization time; nothing is stored per connection.
     pub eq_placeholders: Vec<String>,
     //"sensor/%u/ctrl", "sensor/%c/ctrl"
-    /// `None` = static filter shared by every client; `Some(owner)` = filter
-    /// expanded for one connection (`session.id`).
-    pub tree: Arc<RwLock<TopicTree<Option<Id>>>>,
+    /// Static filters only; placeholder templates are matched per request.
+    pub tree: Arc<RwLock<TopicTree<()>>>,
     pub placeholders: Vec<String>, //"sensor/%u/ctrl", "sensor/%c/ctrl"
 }
 
@@ -449,6 +413,54 @@ fn eq_placeholder_matches(template: &str, client_id: &str, username: Option<&str
     t.is_empty()
 }
 
+/// Expands a wildcard placeholder template for `client_id` / `username`.
+///
+/// Returns `None` when the identity cannot be substituted as one literal topic
+/// level, or when the template does not form a valid topic filter.
+fn expand_placeholder_filter(template: &str, client_id: &str, username: Option<&str>) -> Option<Topic> {
+    if !placeholder_values_are_literal(template, client_id, username) {
+        return None;
+    }
+    // Replace in one pass: a client id or username that happens to contain the
+    // other placeholder token (`%u` inside a client id, or `%c` inside a
+    // username) must stay literal and never be substituted again.
+    let mut tf = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(idx) = rest.find('%') {
+        tf.push_str(&rest[..idx]);
+        let after = &rest[idx + 1..];
+        if let Some(tail) = after.strip_prefix('c') {
+            tf.push_str(client_id);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('u') {
+            let un = username?;
+            tf.push_str(un);
+            rest = tail;
+        } else {
+            tf.push('%');
+            rest = after;
+        }
+    }
+    tf.push_str(rest);
+    match Topic::from_str(&tf) {
+        Ok(topic) => Some(topic),
+        Err(e) => {
+            log::debug!("acl placeholder template `{template}` expanded to invalid filter `{tf}`: {e}");
+            None
+        }
+    }
+}
+
+/// Validates a placeholder template as a topic filter at configuration load
+/// time. Placeholders are replaced with a literal level before parsing; their
+/// actual values are validated separately on every request.
+fn validate_placeholder_template(template: &str) -> Result<()> {
+    let probe = template.replace(PH_C, "x").replace(PH_U, "x");
+    Topic::from_str(&probe)
+        .map(|_| ())
+        .map_err(|e| anyhow!("ACL placeholder template `{template}` is not a valid topic filter: {e}"))
+}
+
 impl Topics {
     /// Checks whether the given `topic_filter` string matches any topic in
     /// this rule for the requesting session `session_id`.
@@ -472,25 +484,15 @@ impl Topics {
             }
         }
 
-        {
-            let tree = self.tree.read().await;
-            let matcheds = tree.matches(topic_filter);
-            for (topic, values) in matcheds.iter() {
-                log::debug!("topic: {:?}, topic_filter_str: {topic_filter_str}", topic.to_string());
-                log::debug!("values: {values:?}");
-                for owner in values {
-                    log::debug!("owner: {owner:?}, session_id: {session_id:?}");
-                    if let Some(owner) = owner {
-                        if owner == session_id {
-                            return true;
-                        }
-                    } else {
-                        return true;
-                    }
+        for template in &self.placeholders {
+            if let Some(filter) = expand_placeholder_filter(template, client_id, username) {
+                if filter.matches_name(topic_filter) {
+                    return true;
                 }
             }
         }
-        false
+
+        self.tree.read().await.is_match(topic_filter)
     }
 
     /// Checks whether a rule topic filter covers the requested SUBSCRIBE
@@ -520,11 +522,15 @@ impl Topics {
             }
         }
 
-        let tree = self.tree.read().await;
-        tree.covers_filter(topic_filter, |value| match value {
-            None => true,
-            Some(owner) => owner == session_id,
-        })
+        for template in &self.placeholders {
+            if let Some(filter) = expand_placeholder_filter(template, client_id, username) {
+                if filter.covers(topic_filter) {
+                    return true;
+                }
+            }
+        }
+
+        self.tree.read().await.covers_filter(topic_filter, |_| true)
     }
 }
 
@@ -666,7 +672,7 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
         let err_msg = format!("ACL Rule config error, topics config is {topics_cfg:?}");
         let mut all = false;
         let eqs = DashSet::default();
-        let mut tree: TopicTree<Option<Id>> = TopicTree::default();
+        let mut tree: TopicTree<()> = TopicTree::default();
         let mut placeholders = Vec::new();
         let mut eq_placeholders = Vec::new();
         match topics_cfg {
@@ -676,9 +682,10 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
                     match topic {
                         Value::String(topic) => {
                             if topic.contains(PH_U) || topic.contains(PH_C) {
+                                validate_placeholder_template(topic)?;
                                 placeholders.push(topic.clone());
                             } else {
-                                tree.insert(&Topic::from_str(topic.as_str())?, None);
+                                tree.insert(&Topic::from_str(topic.as_str())?, ());
                             }
                         }
                         Value::Object(eq_map) => match eq_map.get("eq") {
@@ -734,56 +741,273 @@ mod tests {
         }
     }
 
+    const SECRET: &str = "s3cret";
+
+    fn test_session(client_id: &str, username: Option<&str>) -> Id {
+        Id::new(1, 1, None, None, ClientId::from(client_id), username.map(UserName::from))
+    }
+
     #[tokio::test]
-    async fn tree_entries_are_owned_by_connection_id() {
+    async fn wildcard_placeholder_matches_without_tree_expansion() {
+        use std::str::FromStr;
+
+        let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/#", "user/%u/#"]])).unwrap();
+        let alice = test_session("alice-dev", Some("alice"));
+        let bob = test_session("bob-dev", Some("bob"));
+
+        // `dev/%c/#` must match its owner's subtree (including the parent
+        // topic) without anyone calling `add_topic_filter` first.
+        for topic in ["dev/alice-dev/sensor", "dev/alice-dev"] {
+            let t = Topic::from_str(topic).unwrap();
+            assert!(rule.topics.is_match(&t, topic, &alice).await, "{topic} for alice");
+            assert!(!rule.topics.is_match(&t, topic, &bob).await, "{topic} for bob");
+        }
+
+        // `%u` is scoped to the requesting username.
+        let user_topic = Topic::from_str("user/alice/ctrl").unwrap();
+        assert!(rule.topics.is_match(&user_topic, "user/alice/ctrl", &alice).await);
+        assert!(!rule.topics.is_match(&user_topic, "user/alice/ctrl", &bob).await);
+
+        // Static filters in the same rule stay shared by every client.
+        let mixed = Rule::try_from(&json!(["allow", "all", "pubsub", ["static/#", "dev/%c/#"]])).unwrap();
+        let static_topic = Topic::from_str("static/keep").unwrap();
+        assert!(mixed.topics.is_match(&static_topic, "static/keep", &bob).await);
+        let bob_dev = Topic::from_str("dev/bob-dev/x").unwrap();
+        assert!(mixed.topics.is_match(&bob_dev, "dev/bob-dev/x", &bob).await);
+        assert!(!mixed.topics.is_match(&bob_dev, "dev/bob-dev/x", &alice).await);
+    }
+
+    #[tokio::test]
+    async fn wildcard_placeholder_covers_filter_without_tree_expansion() {
         use std::str::FromStr;
 
         let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/#"]])).unwrap();
-        let mk = |port: u16| {
-            Id::new(
-                1,
-                1,
-                Some("127.0.0.1:1928".parse().unwrap()),
-                Some(format!("127.0.0.1:{port}").parse().unwrap()),
-                ClientId::from("x"),
-                Some(UserName::from("u")),
-            )
-        };
-        // Same ClientId and username, distinct connection identities.
-        let a = mk(41000);
-        let b = mk(41001);
-        assert_ne!(a, b);
+        let alice = test_session("alice-dev", Some("alice"));
+        for (filter, expect) in [
+            ("dev/alice-dev/#", true),
+            ("dev/alice-dev/+", true),
+            ("dev/alice-dev/a/b", true),
+            ("dev/alice-dev", true),
+            ("dev/other-dev/#", false),
+            ("dev/#", false),
+        ] {
+            let t = Topic::from_str(filter).unwrap();
+            assert_eq!(rule.topics.covers_filter(&t, filter, &alice).await, expect, "{filter}");
+        }
 
-        rule.add_topic_filter("dev/x/#", a.clone()).await.unwrap();
-        rule.add_topic_filter("dev/x/#", b.clone()).await.unwrap();
+        // A `+` template does not cover a request for arbitrary depth `#`.
+        let plus = Rule::try_from(&json!(["allow", "all", "pubsub", ["plus/%c/+"]])).unwrap();
+        for (filter, expect) in [
+            ("plus/alice-dev/x", true),
+            ("plus/alice-dev/#", false),
+            ("plus/alice-dev", false),
+            ("plus/alice-dev/a/b", false),
+        ] {
+            let t = Topic::from_str(filter).unwrap();
+            assert_eq!(plus.topics.covers_filter(&t, filter, &alice).await, expect, "{filter}");
+        }
 
-        let filter = Topic::from_str("dev/x/#").unwrap();
-        let topic = Topic::from_str("dev/x/sensor").unwrap();
-        assert!(rule.topics.covers_filter(&filter, "dev/x/#", &a).await);
-        assert!(rule.topics.covers_filter(&filter, "dev/x/#", &b).await);
-        assert!(rule.topics.is_match(&topic, "dev/x/sensor", &a).await);
-        assert!(rule.topics.is_match(&topic, "dev/x/sensor", &b).await);
-
-        // Removing one connection's entries leaves the other's untouched.
-        rule.remove_topic("dev/x/#", &a).await.unwrap();
-        assert!(!rule.topics.covers_filter(&filter, "dev/x/#", &a).await);
-        assert!(rule.topics.covers_filter(&filter, "dev/x/#", &b).await);
-        assert!(!rule.topics.is_match(&topic, "dev/x/sensor", &a).await);
-        assert!(rule.topics.is_match(&topic, "dev/x/sensor", &b).await);
-
-        rule.remove_topic("dev/x/#", &b).await.unwrap();
-        assert!(!rule.topics.covers_filter(&filter, "dev/x/#", &b).await);
-        assert!(!rule.topics.is_match(&topic, "dev/x/sensor", &b).await);
-
-        // Static tree entries (`None`) are never removed by a connection cleanup.
-        let static_rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["static/#"]])).unwrap();
-        let static_topic = Topic::from_str("static/keep").unwrap();
-        assert!(static_rule.topics.is_match(&static_topic, "static/keep", &a).await);
-        static_rule.remove_topic("static/#", &a).await.unwrap();
-        assert!(static_rule.topics.is_match(&static_topic, "static/keep", &a).await);
+        // A root `+` template must not cover `$`-prefixed topic names.
+        let root = Rule::try_from(&json!(["allow", "all", "pubsub", ["+/%c/#"]])).unwrap();
+        let foo = Topic::from_str("foo/alice-dev/x").unwrap();
+        assert!(root.topics.covers_filter(&foo, "foo/alice-dev/x", &alice).await);
+        let sys = Topic::from_str("$SYS/alice-dev/x").unwrap();
+        assert!(!root.topics.covers_filter(&sys, "$SYS/alice-dev/x", &alice).await);
+        let other = Topic::from_str("foo/other-dev/x").unwrap();
+        assert!(!root.topics.covers_filter(&other, "foo/other-dev/x", &alice).await);
     }
 
-    const SECRET: &str = "s3cret";
+    #[tokio::test]
+    async fn wildcard_placeholder_rejects_non_literal_identity_values() {
+        use std::str::FromStr;
+
+        let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/#", "user/%u/#"]])).unwrap();
+
+        // Values that would inject a wildcard, add a level, or collapse into
+        // the shared blank level must fail closed for both PUBLISH and
+        // SUBSCRIBE checks.
+        for (cid, topic, filter) in [
+            ("+", "dev/anything/x", "dev/anything/#"),
+            ("#", "dev/anything/x", "dev/anything/#"),
+            ("a/b", "dev/a/b/x", "dev/a/b/#"),
+            ("", "dev//x", "dev//#"),
+        ] {
+            let id = test_session(cid, Some("alice"));
+            let t = Topic::from_str(topic).unwrap();
+            assert!(!rule.topics.is_match(&t, topic, &id).await, "cid={cid:?} topic={topic}");
+            let f = Topic::from_str(filter).unwrap();
+            assert!(!rule.topics.covers_filter(&f, filter, &id).await, "cid={cid:?} filter={filter}");
+        }
+
+        for (username, topic, filter) in [
+            (None, "user/alice/x", "user/alice/#"),
+            (Some("+"), "user/anything/x", "user/anything/#"),
+            (Some("a/b"), "user/a/b/x", "user/a/b/#"),
+            (Some(""), "user//x", "user//#"),
+        ] {
+            let id = test_session("literal-dev", username);
+            let t = Topic::from_str(topic).unwrap();
+            assert!(!rule.topics.is_match(&t, topic, &id).await, "username={username:?} topic={topic}");
+            let f = Topic::from_str(filter).unwrap();
+            assert!(
+                !rule.topics.covers_filter(&f, filter, &id).await,
+                "username={username:?} filter={filter}"
+            );
+        }
+
+        // A literal `$`-prefixed identity is still one legal level.
+        let sys = test_session("$SYS", Some("alice"));
+        let t = Topic::from_str("dev/$SYS/x").unwrap();
+        assert!(rule.topics.is_match(&t, "dev/$SYS/x", &sys).await);
+    }
+
+    #[tokio::test]
+    async fn wildcard_placeholder_blank_level_is_not_a_wildcard() {
+        use std::str::FromStr;
+
+        let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["/%c/#", "dev//%c/#"]])).unwrap();
+        let alice = test_session("alice", Some("alice"));
+
+        // A leading empty level matches only a topic whose first level is empty.
+        for (topic, expect) in
+            [("/alice/x", true), ("/alice", true), ("foo/alice/x", false), ("alice/x", false)]
+        {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(rule.topics.is_match(&t, topic, &alice).await, expect, "is_match({topic})");
+            assert_eq!(rule.topics.covers_filter(&t, topic, &alice).await, expect, "covers_filter({topic})");
+        }
+
+        // A middle empty level is exact too; it must not match an arbitrary level.
+        for (topic, expect) in
+            [("dev//alice/x", true), ("dev/anything/alice/x", false), ("dev/x/alice/x", false)]
+        {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(rule.topics.is_match(&t, topic, &alice).await, expect, "is_match({topic})");
+            assert_eq!(rule.topics.covers_filter(&t, topic, &alice).await, expect, "covers_filter({topic})");
+        }
+    }
+
+    #[tokio::test]
+    async fn wildcard_placeholder_matches_dollar_levels_below_the_root() {
+        use std::str::FromStr;
+
+        let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["homie/%c/#", "a/+/b"]])).unwrap();
+        let alice = test_session("alice", Some("alice"));
+
+        for (topic, expect) in [
+            ("homie/alice/$state", true),
+            ("homie/alice/$state/extra", true),
+            ("homie/alice/plain", true),
+            ("homie/bob/$state", false),
+            ("a/$x/b", true),
+            ("a/$x/c", false),
+        ] {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(rule.topics.is_match(&t, topic, &alice).await, expect, "is_match({topic})");
+            assert_eq!(rule.topics.covers_filter(&t, topic, &alice).await, expect, "covers_filter({topic})");
+        }
+
+        // [MQTT-4.7.2-1] isolation still applies to the root wildcard.
+        let root = Rule::try_from(&json!(["allow", "all", "pubsub", ["+/%u/#"]])).unwrap();
+        for (topic, expect) in [("$SYS/alice/x", false), ("$SYS/alice", false), ("foo/alice/x", true)] {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(root.topics.is_match(&t, topic, &alice).await, expect, "root is_match({topic})");
+            assert_eq!(
+                root.topics.covers_filter(&t, topic, &alice).await,
+                expect,
+                "root covers_filter({topic})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wildcard_placeholder_trailing_plus_consumes_exactly_one_level() {
+        use std::str::FromStr;
+
+        let rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/+"]])).unwrap();
+        let alice = test_session("alice", Some("alice"));
+        for (topic, expect) in [
+            ("dev/alice/x", true),
+            ("dev/alice/$foo", true),
+            ("dev/alice/$foo/bar", false),
+            ("dev/alice/x/y", false),
+            ("dev/alice", false),
+        ] {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(rule.topics.is_match(&t, topic, &alice).await, expect, "is_match({topic})");
+            assert_eq!(rule.topics.covers_filter(&t, topic, &alice).await, expect, "covers_filter({topic})");
+        }
+    }
+
+    #[tokio::test]
+    async fn wildcard_placeholder_values_are_not_rescanned_for_other_placeholders() {
+        use std::str::FromStr;
+
+        let c_rule = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/#"]])).unwrap();
+        let weird = test_session("a%ub", Some("carol"));
+        for (topic, expect) in [("dev/a%ub/x", true), ("dev/acarolb/x", false)] {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(c_rule.topics.is_match(&t, topic, &weird).await, expect, "is_match({topic})");
+            assert_eq!(
+                c_rule.topics.covers_filter(&t, topic, &weird).await,
+                expect,
+                "covers_filter({topic})"
+            );
+        }
+
+        let both = Rule::try_from(&json!(["allow", "all", "pubsub", ["dev/%c/%u/#"]])).unwrap();
+        for (topic, expect) in [("dev/a%ub/carol/x", true), ("dev/acarolb/carol/x", false)] {
+            let t = Topic::from_str(topic).unwrap();
+            assert_eq!(both.topics.is_match(&t, topic, &weird).await, expect, "both is_match({topic})");
+            assert_eq!(
+                both.topics.covers_filter(&t, topic, &weird).await,
+                expect,
+                "both covers_filter({topic})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wildcard_placeholder_is_match_and_covers_filter_agree_on_concrete_topics() {
+        use std::str::FromStr;
+
+        let cases: &[(&[&str], &str, &str)] = &[
+            (&["/%c/#"], "alice", "/alice/x"),
+            (&["/%c/#"], "alice", "foo/alice/x"),
+            (&["dev//%c/#"], "alice", "dev//alice/x"),
+            (&["dev//%c/#"], "alice", "dev/anything/alice/x"),
+            (&["homie/%c/#"], "alice", "homie/alice/$state"),
+            (&["a/+/b"], "alice", "a/$x/b"),
+            (&["dev/%c/+"], "alice", "dev/alice/$foo"),
+            (&["dev/%c/+"], "alice", "dev/alice/$foo/bar"),
+            (&["dev/%c/+/#"], "alice", "dev/alice/$foo/bar"),
+            (&["+/%u/#"], "alice", "$SYS/alice/x"),
+        ];
+        for (filters, cid, topic) in cases {
+            let rule = Rule::try_from(&json!(["allow", "all", "pubsub", filters])).unwrap();
+            let id = test_session(cid, Some("alice"));
+            let t = Topic::from_str(topic).unwrap();
+            let matched = rule.topics.is_match(&t, topic, &id).await;
+            let covered = rule.topics.covers_filter(&t, topic, &id).await;
+            assert_eq!(matched, covered, "filters={filters:?} topic={topic}");
+        }
+    }
+
+    #[test]
+    fn placeholder_templates_are_validated_at_load() {
+        for bad in ["dev/%c/#/x", "dev/#/%u", "dev/%c+", "dev/%u#"] {
+            assert!(
+                Rule::try_from(&json!(["allow", "all", "pubsub", [bad]])).is_err(),
+                "invalid placeholder template `{bad}` must be rejected at load"
+            );
+        }
+        for good in ["dev/%c/#", "user/%u/#", "%u/%c/#", "dev/%c/+", "term/%c"] {
+            assert!(
+                Rule::try_from(&json!(["allow", "all", "pubsub", [good]])).is_ok(),
+                "valid placeholder template `{good}` must be accepted"
+            );
+        }
+    }
 
     fn cfg() -> PluginConfig {
         serde_json::from_value(json!({
