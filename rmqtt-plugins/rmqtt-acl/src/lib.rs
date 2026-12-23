@@ -22,7 +22,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::{self, sync::RwLock};
+use tokio::sync::RwLock;
 
 use rmqtt::{
     codec::v5::SubscribeAckReason,
@@ -35,13 +35,11 @@ use rmqtt::{
     Result,
 };
 
-use config::{placeholder_values_are_literal, Access, Control, PluginConfig, PH_C, PH_U};
+use config::{placeholder_values_are_literal, Access, Control, PluginConfig};
 
 mod config;
 
 register!(AclPlugin::new);
-
-const CACHE_KEY: &str = "$SYS/ACL-CACHE-MAP";
 
 #[derive(Plugin)]
 struct AclPlugin {
@@ -70,7 +68,6 @@ impl Plugin for AclPlugin {
         let cfg = &self.cfg;
         let priority = cfg.read().await.priority;
         self.register.add_priority(Type::ClientConnected, priority, Box::new(AclHandler::new(cfg))).await;
-        self.register.add_priority(Type::ClientDisconnected, priority, Box::new(AclHandler::new(cfg))).await;
         self.register.add_priority(Type::ClientAuthenticate, priority, Box::new(AclHandler::new(cfg))).await;
         self.register
             .add_priority(Type::ClientSubscribeCheckAcl, priority, Box::new(AclHandler::new(cfg)))
@@ -124,74 +121,37 @@ impl Handler for AclHandler {
     async fn hook(&self, param: &Parameter, acc: Option<HookResult>) -> ReturnType {
         match param {
             Parameter::ClientConnected(session) => {
-                let cfg = self.cfg.clone();
-                let owner_id = session.id.clone();
-                let client_id = session.id.client_id.clone();
-                let username = session.id.username.clone();
-                let extra_attrs = session.extra_attrs.clone();
-
-                let build_placeholders = async move {
-                    for rule in cfg.read().await.rules() {
-                        for ph_tf in &rule.topics.placeholders {
-                            if !placeholder_values_are_literal(ph_tf, &client_id, username.as_deref()) {
-                                log::warn!(
-                                    "{client_id} acl placeholder rule skipped, the value is not a \
-                                     single literal topic level, topic: {ph_tf:?}"
-                                );
-                                continue;
-                            }
-                            let mut tf = ph_tf.replace(PH_C, &client_id);
-                            if let Some(un) = &username {
-                                tf = tf.replace(PH_U, un);
-                            }
-                            if let Err(e) = rule.add_topic_filter(&tf, owner_id.clone()).await {
-                                log::error!(
-                                    "acl config error, build_placeholders, add topic filter error, {e}"
-                                );
-                            }
-                            log::debug!("topic filter: {tf}");
-                            if let Some(caches) =
-                                extra_attrs.write().await.get_default_mut(CACHE_KEY.into(), Vec::default)
-                            {
-                                caches.push(tf);
-                            }
-                        }
-
-                        // `eq_placeholders` are matched in `Topics::covers_filter`
-                        // / `Topics::is_match` against the requesting client on
-                        // each check, so nothing is expanded or stored here — an
-                        // unusable value only needs its warning.
-                        for eq_ph_t in &rule.topics.eq_placeholders {
-                            if !placeholder_values_are_literal(eq_ph_t, &client_id, username.as_deref()) {
-                                log::warn!(
-                                    "{client_id} acl eq rule skipped, the value is not a single \
-                                     literal topic level, topic: {eq_ph_t:?}"
-                                );
-                            }
-                        }
-
-                        log::debug!("rule.access: {:?}", rule.access);
-                        log::debug!("rule.users: {:?}", rule.users);
-                        log::debug!("rule.control: {:?}", rule.control);
-                        log::debug!("rule.topics.eqs: {:?}", rule.topics.eqs);
-                        log::debug!("rule.topics.tree: {:?}", rule.topics.tree.read().await.list(100));
-                        log::debug!("rule.topics.placeholders: {:?}", rule.topics.placeholders);
-                    }
-                };
-                tokio::spawn(build_placeholders);
-            }
-
-            Parameter::ClientDisconnected(session, _reason) => {
-                if let Some(topic_filters) = session.extra_attrs.read().await.get::<Vec<String>>(CACHE_KEY) {
-                    let owner = &session.id;
-                    for topic_filter in topic_filters {
-                        for rule in self.cfg.read().await.rules() {
-                            if let Err(e) = rule.remove_topic(topic_filter.as_str(), owner).await {
-                                log::error!("remove topic filter error, {e}");
-                            }
+                let client_id = &session.id.client_id;
+                let username = session.id.username.as_deref();
+                for rule in self.cfg.read().await.rules() {
+                    for ph_tf in &rule.topics.placeholders {
+                        if !placeholder_values_are_literal(ph_tf, client_id, username) {
+                            log::warn!(
+                                "{client_id} acl placeholder rule skipped, the value is not a \
+                                 single literal topic level, topic: {ph_tf:?}"
+                            );
                         }
                     }
-                };
+
+                    // `eq_placeholders` and wildcard `placeholders` are both
+                    // matched per request in `Topics::is_match` /
+                    // `Topics::covers_filter`; nothing is expanded or stored.
+                    for eq_ph_t in &rule.topics.eq_placeholders {
+                        if !placeholder_values_are_literal(eq_ph_t, client_id, username) {
+                            log::warn!(
+                                "{client_id} acl eq rule skipped, the value is not a single \
+                                 literal topic level, topic: {eq_ph_t:?}"
+                            );
+                        }
+                    }
+
+                    log::debug!("rule.access: {:?}", rule.access);
+                    log::debug!("rule.users: {:?}", rule.users);
+                    log::debug!("rule.control: {:?}", rule.control);
+                    log::debug!("rule.topics.eqs: {:?}", rule.topics.eqs);
+                    log::debug!("rule.topics.tree: {:?}", rule.topics.tree.read().await.list(100));
+                    log::debug!("rule.topics.placeholders: {:?}", rule.topics.placeholders);
+                }
             }
 
             Parameter::ClientAuthenticate(connect_info) => {

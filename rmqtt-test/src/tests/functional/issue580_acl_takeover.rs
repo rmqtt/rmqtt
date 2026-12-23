@@ -675,34 +675,27 @@ fn log_since(offset: usize) -> String {
     }
 }
 
-/// Wait until the observer's `build_placeholders` has logged the current
-/// `rule.topics.tree` for both the `%c` rule and the `%u` rule, and return
-/// the complete tree-listing lines that contain the observer's own branch.
-async fn wait_observer_tree_lines(
-    offset: usize,
-    observer_cid: &str,
-    observer_user: &str,
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+/// Wait until the observer's `ClientConnected` has logged a fresh set of
+/// complete `rule.topics.tree` lines, using the static rule's tree line as the
+/// positive control, and return all of those listing lines.
+async fn wait_observer_tree_lines(offset: usize) -> anyhow::Result<Vec<String>> {
+    let static_marker = "Normal(\\\"static\\\")";
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let seg = log_since(offset);
-        let complete: Vec<&str> =
-            seg.lines().filter(|l| l.contains("rule.topics.tree:") && l.trim_end().ends_with(']')).collect();
-        let dev_lines: Vec<String> =
-            complete.iter().filter(|l| l.contains(observer_cid)).map(|l| (*l).to_owned()).collect();
-        let user_lines: Vec<String> =
-            complete.iter().filter(|l| l.contains(observer_user)).map(|l| (*l).to_owned()).collect();
-        if !dev_lines.is_empty() && !user_lines.is_empty() {
-            return Ok((dev_lines, user_lines));
+        let complete: Vec<String> = seg
+            .lines()
+            .filter(|l| l.contains("rule.topics.tree:") && l.trim_end().ends_with(']'))
+            .map(|l| l.to_owned())
+            .collect();
+        if complete.iter().any(|l| l.contains(static_marker)) {
+            return Ok(complete);
         }
         if Instant::now() >= deadline {
             let tail: Vec<&str> = seg.lines().rev().take(20).collect();
             bail!(
-                "observer `{observer_cid}`/`{observer_user}` never logged its `rule.topics.tree` \
-                 expansion lines within 5s (dev lines found: {}, user lines found: {}); appended \
-                 log tail (last 20 lines):\n{}",
-                dev_lines.len(),
-                user_lines.len(),
+                "observer never logged its fresh `rule.topics.tree` lines with the static \
+                 control within 5s; appended log tail (last 20 lines):\n{}",
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             );
         }
@@ -710,26 +703,20 @@ async fn wait_observer_tree_lines(
     }
 }
 
-/// Memory/tree-leak guard for the #580 fix.
+/// Tree-entry guard for placeholder rules.
 ///
-/// The fix turns tree cleanup from "by ClientId" into "by the connection's
-/// `session.id`". If that change ever stops removing the entries it inserted
-/// (wrong Id compared, forget to remove old entries on takeover, etc.), the
-/// ACL rule's `TopicTree` grows with every connection — an entry leak that in
-/// production is a memory leak. The broker debug log prints the full tree at
-/// every `ClientConnected` (`rule.topics.tree`), so a fresh observer
-/// connection after a normal connect/disconnect and a takeover/disconnect
-/// shows whether any previous connection's branches are still in the tree.
-///
-/// This is deliberately an exact tree-entry assertion rather than an RSS
-/// threshold: one leaked entry already fails it deterministically, with no
-/// allocator/OS sampling noise. It passes on pre-fix HEAD (cleanup by
-/// ClientId) and must stay green after the `session.id` fix.
+/// Placeholder expansion is stateless (matched per request, like
+/// `eq_placeholders`), so no connection — normal, taken-over, live witness or
+/// observer — may ever insert a branch into the rule's `TopicTree`. The broker
+/// debug log prints the full tree at every `ClientConnected`
+/// (`rule.topics.tree`), so a fresh observer after normal connect/disconnect
+/// and a takeover/disconnect proves the placeholder rules' trees stay empty
+/// (only the static `static/#` branch is visible as a positive control).
 async fn run_tree_no_leak_v311() -> anyhow::Result<()> {
     ensure_mock_server()?;
     let uid = uuid::Uuid::new_v4().simple().to_string();
 
-    // 1) Ordinary connect + subscribe (proves the expansion ran) + disconnect.
+    // 1) Ordinary connect + subscribe (proves placeholder matching works) + disconnect.
     let normal_cid = format!("i580-leak-n-{uid}");
     let normal_user = format!("i580-leaku-n-{uid}");
     let mut normal = connect_v311_with_will(&normal_cid, &normal_user, None, true).await?;
@@ -740,8 +727,7 @@ async fn run_tree_no_leak_v311() -> anyhow::Result<()> {
     let _ = normal.disconnect().await;
     tokio::time::sleep(Duration::from_millis(350)).await;
 
-    // 2) Takeover + disconnect: both the old and the new connection's entries
-    //    must be gone afterwards.
+    // 2) Takeover + disconnect.
     let tk_cid = format!("i580-leak-t-{uid}");
     let tk_user = format!("i580-leaku-t-{uid}");
     let mut c1 = connect_v311_with_will(&tk_cid, &tk_user, None, true).await?;
@@ -754,10 +740,7 @@ async fn run_tree_no_leak_v311() -> anyhow::Result<()> {
     let _ = c2.disconnect().await;
     tokio::time::sleep(Duration::from_millis(350)).await;
 
-    // 3) A live witness connection stays connected, so its branches MUST be
-    //    visible in the observer's tree listing. This positive control proves
-    //    the log line really shows other connections' branches — a leaked old
-    //    branch would therefore be caught below.
+    // 3) A live witness stays connected and keeps its placeholder grant.
     let witness_cid = format!("i580-leak-w-{uid}");
     let witness_user = format!("i580-leaku-w-{uid}");
     let mut witness = connect_v311_with_will(&witness_cid, &witness_user, None, true).await?;
@@ -766,45 +749,32 @@ async fn run_tree_no_leak_v311() -> anyhow::Result<()> {
         bail!("control: the live witness was refused its own `dev/{witness_cid}/#`");
     }
 
-    // 4) The observer's own expansion logs the tree as it is now; its own
-    //    branch confirms the line is the fresh tree, the witness branch is
-    //    the positive control, and no earlier connection's branch may remain.
+    // 4) The observer's ClientConnected logs the current trees. The static
+    //    control line proves the log is fresh; no placeholder branch (from
+    //    any connection, including the observer/witness) may be present.
     let offset = log_len();
     let observer_cid = format!("i580-leak-o-{uid}");
     let observer_user = format!("i580-leaku-o-{uid}");
     let observer = connect_v311_with_will(&observer_cid, &observer_user, None, true).await?;
-    let (dev_lines, user_lines) = wait_observer_tree_lines(offset, &observer_cid, &observer_user).await?;
+    let lines = wait_observer_tree_lines(offset).await?;
 
-    if !dev_lines.iter().any(|l| l.contains(witness_cid.as_str())) {
-        bail!(
-            "control: the live witness `{witness_cid}` is not visible in the observer's \
-             `dev/%c/#` rule tree listing; the log assertion would not detect a leaked branch. \
-             Tree lines: {dev_lines:?}"
-        );
+    if !lines.iter().any(|l| l.contains("Normal(\\\"static\\\")")) {
+        bail!("control: the static tree branch is missing from the observer's fresh tree lines: {lines:?}");
     }
-    if !user_lines.iter().any(|l| l.contains(witness_user.as_str())) {
-        bail!(
-            "control: the live witness username `{witness_user}` is not visible in the \
-             observer's `user/%u/#` rule tree listing; the log assertion would not detect a \
-             leaked branch. Tree lines: {user_lines:?}"
-        );
-    }
-
-    for old in [&normal_cid, &tk_cid] {
-        if let Some(line) = dev_lines.iter().find(|l| l.contains(old.as_str())) {
+    for (label, marker) in [
+        ("normal client id", normal_cid.as_str()),
+        ("normal username", normal_user.as_str()),
+        ("takeover client id", tk_cid.as_str()),
+        ("takeover username", tk_user.as_str()),
+        ("witness client id", witness_cid.as_str()),
+        ("witness username", witness_user.as_str()),
+        ("observer client id", observer_cid.as_str()),
+        ("observer username", observer_user.as_str()),
+    ] {
+        if let Some(line) = lines.iter().find(|l| l.contains(marker)) {
             bail!(
-                "ACL tree entry leak: after normal disconnect/takeover cleanup, `{old}` is still \
-                 in the observer's `dev/%c/#` rule tree — the #580 fix failed to remove its \
-                 connection-owned entries. Tree line: {line}"
-            );
-        }
-    }
-    for old in [&normal_user, &tk_user] {
-        if let Some(line) = user_lines.iter().find(|l| l.contains(old.as_str())) {
-            bail!(
-                "ACL tree entry leak: after normal disconnect/takeover cleanup, username branch \
-                 `{old}` is still in the observer's `user/%u/#` rule tree — the #580 fix failed \
-                 to remove its connection-owned entries. Tree line: {line}"
+                "ACL tree entry leak: placeholder matching must be stateless, but {label} \
+                 `{marker}` appears in the rule's `TopicTree` listing. Tree line: {line}"
             );
         }
     }

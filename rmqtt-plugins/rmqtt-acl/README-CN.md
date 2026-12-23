@@ -122,8 +122,7 @@ rules = [
 
 | Hook 类型 | 说明 |
 |-----------|------|
-| `ClientConnected` | 客户端连接后预计算主题占位符（`%c`=client_id, `%u`=username）和 ACL 规则 |
-| `ClientDisconnected` | 清理客户端缓存的 topic filter |
+| `ClientConnected` | 校验占位符取值（`%c`、`%u`）并记录告警；占位符在每次请求时即时匹配（不再按连接写入 tree） |
 | `ClientAuthenticate` | 对连接评估 ACL 规则：命中 `allow` 规则则放行，命中 `deny` 规则则拒绝，无规则命中则拒绝（`NotAuthorized`）。在更高优先级的认证插件之后执行（如 rmqtt-auth-http 默认 priority=100，本插件默认 10） |
 | `ClientSubscribeCheckAcl` | 订阅时检查 ACL，返回 `SubscribeAclResult` |
 | `MessagePublishCheckAcl` | 发布时检查 ACL，返回 `PublishAclResult` |

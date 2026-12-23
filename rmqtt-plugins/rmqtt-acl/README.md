@@ -101,8 +101,7 @@ The plugin loads config via `scx.plugins.load_config_default::<PluginConfig>("rm
 
 | Hook Type | Purpose |
 |-----------|---------|
-| `ClientConnected` | Pre-compute topic placeholders (`%c`, `%u`) and ACL rules per client |
-| `ClientDisconnected` | Clean up per-client cached topic filters |
+| `ClientConnected` | Validate placeholder values (`%c`, `%u`) and log warnings; placeholders are matched per request (no per-connection tree entries) |
 | `ClientAuthenticate` | Evaluate ACL rules for the connection: a matching `allow` rule allows it, a matching `deny` rule rejects it, and no matching rule denies it (`NotAuthorized`). Runs after auth plugins with higher hook priority (e.g. rmqtt-auth-http default priority = 100 vs this plugin's default 10) |
 | `ClientSubscribeCheckAcl` | Check subscribe ACL, return `SubscribeAclResult` |
 | `MessagePublishCheckAcl` | Check publish ACL, return `PublishAclResult` |
