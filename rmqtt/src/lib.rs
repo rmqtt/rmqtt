@@ -38,10 +38,14 @@
 //!    
 //!    let scx = ServerContext::new().build().await;
 //!
-//!    MqttServer::new(scx)
+//!    let server = MqttServer::new(scx)
 //!       .listener(Builder::new().name("external/tcp").laddr(([0, 0, 0, 0], 1883).into()).bind()?.tcp()?)
-//!       .listener(Builder::new().name("internal/tcp").laddr(([0, 0, 0, 0], 11883).into()).bind()?.tcp()?)
-//!       .listener(Builder::new().name("external/ws").laddr(([0, 0, 0, 0], 8080).into()).bind()?.ws()?)
+//!       .listener(Builder::new().name("internal/tcp").laddr(([0, 0, 0, 0], 11883).into()).bind()?.tcp()?);
+//!    // WebSocket listeners require the `ws` feature
+//!    #[cfg(feature = "ws")]
+//!    let server = server
+//!       .listener(Builder::new().name("external/ws").laddr(([0, 0, 0, 0], 8080).into()).bind()?.ws()?);
+//!    server
 //!       .build()
 //!       .run()
 //!       .await?;
