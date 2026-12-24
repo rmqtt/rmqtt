@@ -1137,4 +1137,46 @@ mod tests {
         assert_eq!(check(rule.clone(), "dev-1", None), (true, false));
         assert_eq!(check(rule, "ops-1", None), (false, false));
     }
+
+    #[test]
+    fn user_eq_all_is_literal_not_wildcard() {
+        // The plain string "all" becomes `User::All` and matches everyone,
+        // while `{ user = { eq = "all" } }` is always a literal username
+        // match [issue #571 item 2].
+        assert!(hit(json!("all"), "dev-1"));
+        assert!(hit(json!("all"), "all"));
+        assert!(!hit(json!({ "user": { "eq": "all" } }), "dev-1"));
+        assert!(hit(json!({ "user": { "eq": "all" } }), "all"));
+        assert!(!hit(json!({ "user": { "eq": "all" } }), "ALL"));
+    }
+
+    #[test]
+    fn deny_ignores_password_and_superuser() {
+        // On a `deny` rule `password` / `superuser` are silently discarded;
+        // this pins the current behaviour [issue #571 item 4].
+        let rule = json!([
+            "deny",
+            { "user": "denyuser", "password": "wrong", "superuser": true },
+            "pubsub",
+            ["#"]
+        ]);
+        let rule = Rule::try_from(&rule).unwrap();
+        assert!(matches!(rule.access, Access::Deny));
+        let id = Id::new(1, 0, None, None, ClientId::from("c"), Some(UserName::from("denyuser")));
+        assert!(rule.hit(&id, Some(&Password::from("right")), None, false).0);
+        assert!(rule.hit(&id, Some(&Password::from("wrong")), None, false).0);
+        assert!(rule.hit(&id, None, None, false).0);
+
+        let other = Id::new(1, 0, None, None, ClientId::from("c"), Some(UserName::from("other")));
+        assert!(!rule.hit(&other, Some(&Password::from("right")), None, false).0);
+    }
+
+    #[test]
+    fn empty_eq_matches_empty_username_only() {
+        // An empty `eq` value is accepted and matches a zero-length username,
+        // while an empty `prefix` is rejected at load [issue #571 item 7].
+        assert!(hit(json!({ "user": { "eq": "" } }), ""));
+        assert!(!hit(json!({ "user": { "eq": "" } }), "dev-1"));
+        assert!(users_try_from(&json!({ "user": { "prefix": "" } }), Access::Allow).is_err());
+    }
 }

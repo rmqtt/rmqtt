@@ -487,6 +487,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::dollar_topics::*;
     use tests::functional::empty_clientid_cleansession0_v311::*;
     use tests::functional::flapping_v311::*;
+    use tests::functional::issue571_acl_matcher::*;
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue575_stray_puback_v311::*;
     use tests::functional::issue576_resume_order::*;
@@ -854,6 +855,11 @@ fn build_functional_v311_suite() -> TestSuite {
     // matching, on the same lean race fixture.
     suite.add(Issue579PlaceholderCoversFilterV311Test);
     suite.add(Issue579PlaceholderPublishParentMatchV311Test);
+    // Issue #571: rmqtt-acl matcher follow-ups (self-managed brokers,
+    // default config group; MQTT 1961-1963 / gRPC 5461-5463).
+    suite.add(Issue571UserEqAllIsLiteralV311Test);
+    suite.add(Issue571DenyIgnoresPasswordSuperuserV311Test);
+    suite.add(Issue571EmptyEqMatchesEmptyUsernameV311Test);
     suite
 }
 

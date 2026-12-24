@@ -35,6 +35,7 @@ pub mod issue551_ws_frames;
 pub mod issue558_acl_shared_v5;
 pub mod issue558_restore_shared_v5;
 pub mod issue558_shared_revocation_v5;
+pub mod issue571_acl_matcher;
 pub mod issue573_sei0_takeover;
 pub mod issue574_negative_pubrec_v5;
 pub mod issue575_stray_puback_v311;
