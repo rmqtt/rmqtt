@@ -47,7 +47,10 @@ struct BridgeKafkaEgressPlugin {
 impl BridgeKafkaEgressPlugin {
     #[inline]
     async fn new(scx: ServerContext, name: &'static str) -> Result<Self> {
-        let cfg = Arc::new(RwLock::new(scx.plugins.read_config::<PluginConfig>(name)?));
+        let config = scx.plugins.read_config::<PluginConfig>(name)?;
+        // Refuse a bad topic filter while the config is read, instead of failing at bridge start.
+        config.validate()?;
+        let cfg = Arc::new(RwLock::new(config));
         log::info!("{} BridgeKafkaEgressPlugin cfg: {:?}", name, cfg.read().await);
         let register = scx.extends.hook_mgr().register();
         let bridge_mgr = BridgeManager::new(scx.node.id(), cfg.clone()).await;
