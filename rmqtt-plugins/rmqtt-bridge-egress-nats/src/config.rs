@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::BridgeName;
 
+use anyhow::{anyhow, Result};
+use rmqtt::topic::{
+    is_exclusive_subscription, is_limit_subscription, is_shared_subscription, is_valid_topic_filter,
+};
 use rmqtt::utils::deserialize_duration_option;
 
 /// Top-level plugin configuration containing a list of bridge definitions.
@@ -19,6 +23,30 @@ use rmqtt::utils::deserialize_duration_option;
 pub struct PluginConfig {
     #[serde(default)]
     pub bridges: Vec<Bridge>,
+}
+
+impl PluginConfig {
+    /// Refuses a `local.topic_filter` that is malformed, or written as one of the
+    /// subscription forms that never match a local topic. Disabled bridges are skipped.
+    pub fn validate(&self) -> Result<()> {
+        for (i, bridge) in self.bridges.iter().enumerate().filter(|(_, b)| b.enable) {
+            for (j, entry) in bridge.entries.iter().enumerate() {
+                let filter = entry.local.topic_filter.as_str();
+                if !is_valid_topic_filter(filter)
+                    || is_shared_subscription(filter)
+                    || is_limit_subscription(filter)
+                    || is_exclusive_subscription(filter)
+                {
+                    return Err(anyhow!(
+                        "bridges[{i}].entries[{j}].local.topic_filter = {filter:?} is not a valid \
+                         local topic filter: it must not be empty, `#` is legal only as the last \
+                         level, and `$share/`, `$limit/` and `$exclusive/` are not allowed"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A NATS egress bridge definition.
@@ -129,4 +157,33 @@ pub struct Remote {
 pub struct Local {
     #[serde(default)]
     pub topic_filter: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PluginConfig;
+
+    fn config(enable: bool, topic_filter: &str) -> PluginConfig {
+        serde_json::from_value(serde_json::json!({
+            "bridges": [{
+                "enable": enable,
+                "name": "b",
+                "servers": "localhost",
+                "entries": [{ "local": { "topic_filter": topic_filter }, "remote": {"topic": "t"} }]
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn validate_checks_local_topic_filters() {
+        for filter in ["a", "#", "a/+/#", "$SYS/#"] {
+            assert!(config(true, filter).validate().is_ok(), "`{filter}` must be accepted");
+        }
+        for filter in ["", "eg/#/x", "a#", "$share/g/eg/#", "$limit/10/eg/#", "$exclusive/eg/#"] {
+            let err = config(true, filter).validate().unwrap_err().to_string();
+            assert!(err.contains("bridges[0].entries[0].local.topic_filter"), "`{filter}`: {err}");
+        }
+        assert!(config(false, "eg/#/x").validate().is_ok());
+    }
 }
