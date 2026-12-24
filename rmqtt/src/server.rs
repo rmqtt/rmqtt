@@ -78,9 +78,12 @@
 //!     
 //!     // Build MQTT server with multiple listeners
 //!     let server = MqttServer::new(scx)
-//!         .listener(Builder::new().name("external/tcp").laddr(([0, 0, 0, 0], 1883).into()).bind()?.tcp()?)
-//!         .listener(Builder::new().name("external/ws").laddr(([0, 0, 0, 0], 8080).into()).bind()?.ws()?)
-//!         .build().run().await?;
+//!         .listener(Builder::new().name("external/tcp").laddr(([0, 0, 0, 0], 1883).into()).bind()?.tcp()?);
+//!     // WebSocket listeners require the `ws` feature
+//!     #[cfg(feature = "ws")]
+//!     let server = server
+//!         .listener(Builder::new().name("external/ws").laddr(([0, 0, 0, 0], 8080).into()).bind()?.ws()?);
+//!     server.build().run().await?;
 //!     Ok(())
 //! }
 //! ```
