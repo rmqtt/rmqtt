@@ -1729,7 +1729,11 @@ impl SessionState {
         //[MQTT-4.4.0-1] Reforward every inflight message regardless of status:
         //`reforward` resends the PUBLISH for UnAck/UnReceived and the owed
         //PUBREL (via SendRerelease) for UnComplete.
-        while let Some(msg) = offline_info.inflight_messages.pop() {
+        //`to_inflight_messages` already yields the entries oldest-first (FIFO);
+        //draining in-order preserves the original delivery/retransmission order
+        //required by the ordered-topic rule ([MQTT-4.6.0-5]).
+        let inflight_messages = std::mem::take(&mut offline_info.inflight_messages);
+        for msg in inflight_messages {
             if let Err(e) = self.reforward(msg).await {
                 log::warn!("transfer_session_state, reforward error, {e}");
             }
