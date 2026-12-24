@@ -253,7 +253,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（194 个用例）— MQTT 3.1.1
+### functional_v311（198 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -281,6 +281,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | P2P 消息（`plugin-p2p`） | `plugin_p2p_prefix_routes_to_client` —— `p2p/{clientid}/sensor/temp` 以 `sensor/temp` 投递给该客户端，而订阅了 `sensor/temp` 的旁观者不受影响；`plugin_p2p_suffix_routes_to_client` —— `sensor/temp/p2p/{clientid}` 后缀形态 |
 | 桥接来源（`plugin-bridge-origin`） | `plugin_bridge_origin_detects_markers` —— ingress/egress 的 clientid 标记被识别（`BridgeOrigin` 落在 `session.extra_attrs`，只能通过 debug 日志观察，故 fixture 用 `log.to = "file"` + `log.level = "debug"`）；`plugin_bridge_origin_ignores_plain_clientid` —— 无标记的 clientid 必须**不**被识别，断言只匹配插件自身那行，避免被包日志里出现的 clientid 误满足 |
 | Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符授权（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接已生效；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 无状态占位符匹配看门：任何连接都不得向 `rule.topics.tree` 写入占位符分支（只可见静态 `static/#` 对照分支） |
+| Issue #571 ACL 匹配器收尾（自管 broker，1961–1963 / 5461–5463） | `issue571_user_eq_all_is_literal_v311` —— 单独的 `"all"` 是 `User::All`，而 `{ user = { eq = "all" } }` 只匹配字面用户名 `all`；`issue571_deny_ignores_password_superuser_v311` —— `deny` 规则静默忽略 `password` / `superuser`（锁定当前行为）；`issue571_empty_eq_matches_empty_username_v311` —— 空 `eq` 只匹配零长用户名 |
 | Issue #579（`issue579-acl-placeholder` / `issue579-acl-race`） | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` —— 收到 CONNACK 后的首包 SUBSCRIBE/PUBLISH 不得与占位符展开竞态（原始 TCP 流水线 + 普通客户端无等待）；`issue579_disconnect_before_expansion_no_leak_v311` —— 握手期间 abortive close 不得残留占位符树条目；`issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` —— 同 ClientId 接管不产生陈旧 `%u` 树条目或越权；`issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` —— 无状态通配符占位符匹配保持 `+` 不覆盖 `#`、根 `$` 隔离与父级 topic 语义；`issue579_settled_control_v311` 正控 |
 
 ### functional_v5（173 个用例）— MQTT 5.0

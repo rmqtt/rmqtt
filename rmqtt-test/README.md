@@ -281,7 +281,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (194 cases) — MQTT 3.1.1
+### `functional_v311` (198 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -309,6 +309,7 @@ and boundary scenarios:
 | P2P messaging (`plugin-p2p`) | `plugin_p2p_prefix_routes_to_client` — `p2p/{clientid}/sensor/temp` is delivered to that client as `sensor/temp` while a bystander subscribed to `sensor/temp` is unaffected; `plugin_p2p_suffix_routes_to_client` — the `sensor/temp/p2p/{clientid}` suffix form |
 | Bridge origin (`plugin-bridge-origin`) | `plugin_bridge_origin_detects_markers` — the ingress/egress client-id markers are classified (the `BridgeOrigin` lands in `session.extra_attrs`, observable only through the debug log, hence `log.to = "file"` + `log.level = "debug"`); `plugin_bridge_origin_ignores_plain_clientid` — a marker-less client id must **not** be classified, asserted on the plugin's own line so the packet log mentioning the id cannot satisfy it |
 | Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder grants (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new connection is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — stateless placeholder matching guard: no connection may insert a placeholder branch into `rule.topics.tree` (only the static `static/#` control branch is visible) |
+| Issue #571 ACL matcher follow-ups (self-managed brokers, 1961–1963 / 5461–5463) | `issue571_user_eq_all_is_literal_v311` — bare `"all"` is `User::All`, while `{ user = { eq = "all" } }` matches only the literal username `all`; `issue571_deny_ignores_password_superuser_v311` — a `deny` rule silently ignores `password` / `superuser` (current behaviour pinned); `issue571_empty_eq_matches_empty_username_v311` — empty `eq` matches only a zero-length username |
 | Issue #579 (`issue579-acl-placeholder` / `issue579-acl-race`) | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` — the first SUBSCRIBE/PUBLISH right after CONNACK must not race placeholder expansion (pipelined raw TCP and immediate client, no settle); `issue579_disconnect_before_expansion_no_leak_v311` — abortive close during handshake must leave no placeholder tree entries; `issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` — no stale `%u` tree entry or over-grant across a same-ClientId takeover; `issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` — stateless wildcard placeholder matching preserves `+` vs `#`, root `$` isolation and parent-topic semantics; `issue579_settled_control_v311` positive control |
 
 ### `functional_v5` (173 cases) — MQTT 5.0
