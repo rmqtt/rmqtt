@@ -489,6 +489,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::flapping_v311::*;
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue575_stray_puback_v311::*;
+    use tests::functional::issue576_resume_order::*;
     use tests::functional::issue579_acl_placeholder::*;
     use tests::functional::issue580_acl_takeover::*;
     use tests::functional::issue582_small_keepalive_window::*;
@@ -724,6 +725,10 @@ fn build_functional_v311_suite() -> TestSuite {
     // resent on session resume.
     suite.add(Issue575StrayPubackResumeControlV311Test);
     suite.add(Issue575StrayPubackDoesNotCompleteQos2V311Test);
+    // Issue #576 (v3.1.1 branch): unacknowledged QoS 1 inflight messages are
+    // transferred in FIFO order in `to_inflight_messages` but drained with
+    // `Vec::pop()` in `transfer_session_state`, reversing the resend order.
+    suite.add(Issue576Qos1ResumeOrderV311Test);
     // --- P3 optional / low risk (G29-G32) ---
     // G29 65535-byte client id boundary
     suite.add(ConnectV311ClientId65535Test);
@@ -1157,6 +1162,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue574_negative_pubrec_v5::*;
     use tests::functional::issue575_stray_puback_v5::*;
+    use tests::functional::issue576_resume_order::*;
     use tests::functional::issue577_overlap_sub_qos_v5::*;
     use tests::functional::issue579_acl_placeholder::*;
     use tests::functional::issue580_acl_takeover::*;
@@ -1545,6 +1551,17 @@ fn build_functional_v5_suite() -> TestSuite {
     // not complete the QoS 2 exchange or replenish the Receive Maximum quota.
     suite.add(Issue575StrayPubackNoAckControlV5Test);
     suite.add(Issue575StrayPubackDoesNotCompleteQos2V5Test);
+    // Issue #576: unacknowledged QoS 1/2 inflight messages are transferred in
+    // FIFO order in `to_inflight_messages` but drained with `Vec::pop()` in
+    // `transfer_session_state`, reversing the resend order. Angles: QoS 1
+    // graceful resume, acked control, abrupt TCP close, live takeover, QoS 2
+    // UnReceived PUBLISH retransmit, QoS 2 UnComplete PUBREL resend.
+    suite.add(Issue576Qos1ResumeOrderV5Test);
+    suite.add(Issue576Qos1ResumeAckedControlV5Test);
+    suite.add(Issue576Qos1ResumeOrderAbruptV5Test);
+    suite.add(Issue576Qos1TakeoverOrderV5Test);
+    suite.add(Issue576Qos2UnreceivedOrderV5Test);
+    suite.add(Issue576Qos2UncompletePubrelOrderV5Test);
     // Issue #577: [MQTT-3.3.4-2] overlapping MQTT v5.0 subscriptions must
     // deliver at the maximum QoS of all matching subscriptions (capped by the
     // publish QoS). Six angles: canonical exact + `#`, `+` wildcard, three
