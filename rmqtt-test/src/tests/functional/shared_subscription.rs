@@ -284,3 +284,65 @@ impl TestCase for SharedSubV5MalformedFilterTest {
         Duration::from_secs(20)
     }
 }
+
+/// A Shared Subscription gets no Retained Messages when it is made (MQTT 5.0,
+/// section 4.8.2). An ordinary subscription to the same filter still does.
+pub struct SharedSubNoRetainedV5Test;
+
+impl TestCase for SharedSubNoRetainedV5Test {
+    fn name(&self) -> &str {
+        "shared_sub_no_retained_v5"
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        use crate::mqtt::v5::MqttV5Client;
+
+        let start = Instant::now();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result: anyhow::Result<()> = rt.block_on(async {
+            const TOPIC: &str = "test/v5/shared/retained";
+            let (addr, timeout) = (&ctx.config.broker_addr, ctx.config.connect_timeout);
+
+            let publisher = MqttV5Client::connect(addr, "v5-shared-ret-pub", timeout).await?;
+            publisher.publish(TOPIC, b"retained", QoS::AtLeastOnce, true).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let mut control = MqttV5Client::connect(addr, "v5-shared-ret-ctl", timeout).await?;
+            control.subscribe(TOPIC, QoS::AtLeastOnce).await?;
+            let control_msg = control.recv_message_timeout(Duration::from_secs(3)).await;
+
+            let mut shared = MqttV5Client::connect(addr, "v5-shared-ret-sub", timeout).await?;
+            shared.subscribe(&format!("$share/grp/{TOPIC}"), QoS::AtLeastOnce).await?;
+            let on_subscribe = shared.recv_message_timeout(Duration::from_secs(1)).await;
+
+            // The subscription itself works.
+            publisher.publish(TOPIC, b"live", QoS::AtLeastOnce, false).await?;
+            let live = shared.recv_message_timeout(Duration::from_secs(3)).await;
+
+            // Clear the retained message for the cases that follow.
+            publisher.publish(TOPIC, b"", QoS::AtLeastOnce, true).await?;
+            publisher.disconnect().await?;
+            control.disconnect().await?;
+            shared.disconnect().await?;
+
+            if !control_msg.is_some_and(|m| m.retain && m.payload.as_ref() == b"retained") {
+                return Err(anyhow::anyhow!("the ordinary subscription got no retained message"));
+            }
+            if let Some(m) = on_subscribe {
+                return Err(anyhow::anyhow!("the shared subscription got a retained message: {m:?}"));
+            }
+            if !live.is_some_and(|m| m.payload.as_ref() == b"live") {
+                return Err(anyhow::anyhow!("the shared subscription got no live message"));
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => TestResult::passed(self.name(), "functional_v5", start.elapsed()),
+            Err(e) => TestResult::failed(self.name(), "functional_v5", start.elapsed(), e.to_string()),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(20)
+    }
+}

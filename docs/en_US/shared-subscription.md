@@ -20,6 +20,8 @@ $share/{group}/{topic}
 
 All clients subscribed to the same `{group}` and `{topic}` form a consumer group. When a message matches the topic filter, the broker selects **one** subscriber from the group to receive it.
 
+A retained message is not sent when a client makes a shared subscription (MQTT 5.0, section 4.8.2).
+
 ## Selection Strategies
 
 The plugin supports seven configurable strategies for subscriber selection:

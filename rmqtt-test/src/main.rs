@@ -1278,6 +1278,7 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(FlowControlV5Test);
     // Shared subscriptions
     suite.add(SharedSubV5Test);
+    suite.add(SharedSubNoRetainedV5Test);
     // V5 CONNACK property checks
     suite.add(AssignedClientIdV5Test);
     // Empty ClientId + CleanStart = 0 must be rejected with 0x85 (MQTT-3.1.3-8)
