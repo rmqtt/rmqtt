@@ -519,11 +519,17 @@ impl RetainerInner {
             return Ok(false);
         }
 
-        if max_retained_messages > 0 && self.topics.read().await.values_size() >= max_retained_messages {
-            log::warn!(
-                "The retained message has exceeded the maximum limit of: {max_retained_messages}, topic: {topic:?}, retain: {retain:?}"
-            );
-            return Ok(false);
+        if max_retained_messages > 0 {
+            let topics = self.topics.read().await;
+            // Replacing a message that is already stored does not add one.
+            if topics.values_size() >= max_retained_messages
+                && topics.matches(&Topic::from_str(topic)?).is_empty()
+            {
+                log::warn!(
+                    "The retained message has exceeded the maximum limit of: {max_retained_messages}, topic: {topic:?}, retain: {retain:?}"
+                );
+                return Ok(false);
+            }
         }
 
         Ok(true)

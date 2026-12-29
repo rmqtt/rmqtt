@@ -295,3 +295,94 @@ impl Retainer {
         }
     }
 }
+
+#[cfg(all(test, feature = "ram", feature = "sled"))]
+mod tests {
+    use super::*;
+    use rmqtt::types::{CodecPublish, From, Id, QoS, Retain, TopicName};
+
+    async fn set(retainer: &Retainer, topic: &str, payload: &str) {
+        let publish = CodecPublish {
+            dup: false,
+            retain: true,
+            qos: QoS::AtMostOnce,
+            topic: topic.into(),
+            packet_id: None,
+            properties: None,
+            payload: payload.as_bytes().to_vec().into(),
+        };
+        let from = From::from_custom(Id::from(1, "retainer-test".into()));
+        let retain = Retain { msg_id: None, from, publish: publish.into() };
+        match retainer {
+            Retainer::Ram(r) => r.set(&TopicName::from(topic), retain, None).await.unwrap(),
+            Retainer::Storage(r) => r.set(&TopicName::from(topic), retain, None).await.unwrap(),
+        }
+    }
+
+    async fn stored(retainer: &Retainer) -> Vec<(String, Vec<u8>)> {
+        let retains = match retainer {
+            Retainer::Ram(r) => r.get(&"#".into()).await.unwrap(),
+            Retainer::Storage(r) => {
+                // Writes are asynchronous.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                r.get(&"#".into()).await.unwrap()
+            }
+        };
+        let mut stored: Vec<_> =
+            retains.iter().map(|(t, r)| (t.to_string(), r.publish.payload.to_vec())).collect();
+        stored.sort();
+        stored
+    }
+
+    /// `max_retained_messages` keeps new topics out. The messages that are
+    /// already stored can still be replaced and cleared.
+    fn check_limit(storage: &str) {
+        const NAME: &str = "rmqtt-retainer";
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let states = rt.block_on(async {
+            let cfg = format!("max_retained_messages = 2\n{storage}");
+            let scx = ServerContext::new().plugins_config_map_add(NAME, cfg).build().await;
+            let mut plugin = RetainerPlugin::new(scx, NAME).await.unwrap();
+            plugin.init().await.unwrap();
+
+            let mut states = Vec::new();
+            for (topic, payload) in [("a", "1"), ("b", "1"), ("c", "1"), ("a", "2"), ("b", ""), ("c", "2")] {
+                set(&plugin.retainer, topic, payload).await;
+                states.push(stored(&plugin.retainer).await);
+            }
+            states
+        });
+        // The sled backend keeps a blocking task running that never ends, so do
+        // not wait for the runtime.
+        rt.shutdown_background();
+
+        let entry = |topic: &str, payload: &str| (topic.to_string(), payload.as_bytes().to_vec());
+        assert_eq!(
+            states,
+            [
+                vec![entry("a", "1")],
+                vec![entry("a", "1"), entry("b", "1")],
+                vec![entry("a", "1"), entry("b", "1")], // "c" is refused
+                vec![entry("a", "2"), entry("b", "1")], // "a" is replaced
+                vec![entry("a", "2")],                  // "b" is cleared
+                vec![entry("a", "2"), entry("c", "2")], // there is room again
+            ]
+        );
+    }
+
+    #[test]
+    fn stored_topics_can_be_changed_at_the_limit_ram() {
+        check_limit("storage.type = \"ram\"");
+    }
+
+    #[test]
+    fn stored_topics_can_be_changed_at_the_limit_sled() {
+        let dir = std::env::temp_dir().join(format!("rmqtt-retainer-limit-{}", std::process::id()));
+        // TOML literal string: no escapes, so that a Windows path is fine, too.
+        check_limit(&format!(
+            "storage.type = \"sled\"\nstorage.sled.path = '{}'\nstorage.sled.cache_capacity = \"10M\"",
+            dir.display()
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
