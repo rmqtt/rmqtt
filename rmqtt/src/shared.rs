@@ -932,8 +932,11 @@ impl Shared for DefaultShared {
             // The forwarded copy carries exactly the Subscription Identifiers of
             // the subscription that matched; when the subscription has none the
             // list must be emptied, not left as the publisher's [MQTT-3.3.4-4].
-            if let Some(p) = &mut p.properties {
-                p.subscription_ids = sub_ids.unwrap_or_default();
+            // A message without properties, e.g. from an MQTT 3.1.1 publisher,
+            // gets them only when there is an identifier to carry.
+            if p.properties.is_some() || sub_ids.is_some() {
+                p.properties.get_or_insert_with(Default::default).subscription_ids =
+                    sub_ids.unwrap_or_default();
             }
 
             let (tx, to) = if let Some((tx, to)) = self.tx(&client_id) {
