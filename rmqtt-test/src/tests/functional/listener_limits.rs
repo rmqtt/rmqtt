@@ -16,7 +16,7 @@
 //!
 //! | knob | observable |
 //! |---|---|
-//! | `max_subscriptions` | the 3rd filter of one session is refused in SUBACK and never matches |
+//! | `max_subscriptions` | the 3rd filter of one session is refused in SUBACK and never matches; repeating an existing one is granted |
 //! | `max_topic_levels` | a 4-level filter is refused in SUBACK and never matches |
 //! | `max_qos_allowed` | a QoS 2 request is *granted as QoS 1* (SUBACK 0x01), and delivery is QoS 1 |
 //! | `$limit/<n>/`, `$exclusive/` | the n-th subscriber of the same filter is refused |
@@ -99,6 +99,15 @@ impl TestCase for PluginLimitMaxSubscriptionsTest {
             if is_granted(&reason) {
                 return Err(anyhow!(
                     "the 3rd filter was granted as {reason:?} although `max_subscriptions = 2`"
+                ));
+            }
+
+            // Repeating an existing filter replaces its options and adds no
+            // subscription [MQTT-3.8.4-3], so the limit does not apply to it.
+            let reason = subscribe(&mut sub, "lim/a", QoS::AtMostOnce).await?;
+            if !matches!(reason, SubscribeAckReason::GrantedQos0) {
+                return Err(anyhow!(
+                    "re-subscribing to the existing filter `lim/a` at the limit answered {reason:?}"
                 ));
             }
 
