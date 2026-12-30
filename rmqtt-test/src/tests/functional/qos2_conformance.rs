@@ -68,9 +68,7 @@ impl TestCase for Qos2ReplayedPublishDedupTest {
             match publisher.recv_pubrec_reason(Duration::from_secs(5)).await {
                 Some((ack_pid, 0x00)) if ack_pid == pid => {}
                 other => {
-                    return Err(anyhow::anyhow!(
-                        "expected PUBREC 0x00 for packet id {pid}, got {other:?}"
-                    ));
+                    return Err(anyhow::anyhow!("expected PUBREC 0x00 for packet id {pid}, got {other:?}"));
                 }
             }
 
@@ -80,13 +78,13 @@ impl TestCase for Qos2ReplayedPublishDedupTest {
                 .publish_with_packet_id(&topic, payload.as_bytes(), QoS::ExactlyOnce, false, true, pid)
                 .await?;
 
-            // A conformant broker answers the duplicate with PUBREC 0x91
+            // A conformant broker answers the duplicate with PUBREC 0x00
             // (Packet Identifier in use) and does NOT deliver again.
             match publisher.recv_pubrec_reason(Duration::from_secs(5)).await {
-                Some((ack_pid, 0x91)) if ack_pid == pid => {}
+                Some((ack_pid, 0x00)) if ack_pid == pid => {}
                 other => {
                     return Err(anyhow::anyhow!(
-                        "expected duplicate PUBREC 0x91 (Packet Identifier in use) for packet id {pid}, got {other:?}"
+                        "expected duplicate PUBREC 0x00 (Success) for packet id {pid}, got {other:?}"
                     ));
                 }
             }
@@ -356,13 +354,13 @@ impl TestCase for Qos2PublishResendOnResumeDedupTest {
                 .await?;
 
             // The retransmission hits the duplicate-QoS 2 branch and must be
-            // acknowledged with PUBREC 0x91 (Packet Identifier in use) for the
+            // acknowledged with PUBREC 0x00 (Success) for the
             // original Packet Identifier [MQTT-4.3.3-10] ...
             match resumed.recv_pubrec_reason(Duration::from_secs(5)).await {
-                Some((ack_pid, 0x91)) if ack_pid == pid => {}
+                Some((ack_pid, 0x00)) if ack_pid == pid => {}
                 Some((ack_pid, rc)) => {
                     return Err(anyhow::anyhow!(
-                        "PUBREC for packet id {ack_pid} had reason 0x{rc:02X}, expected packet id {pid} with 0x91 (Packet Identifier in use)"
+                        "PUBREC for packet id {ack_pid} had reason 0x{rc:02X}, expected packet id {pid} with 0x00 (Success)"
                     ));
                 }
                 None => return Err(anyhow::anyhow!("no PUBREC after the resumed QoS 2 PUBLISH")),
@@ -373,6 +371,22 @@ impl TestCase for Qos2PublishResendOnResumeDedupTest {
             // ... and MUST NOT be delivered to the subscriber a second time
             // [MQTT-4.3.3-10].
             let second = subscriber.recv_message_timeout(Duration::from_millis(500)).await;
+
+            // The exchange is complete, so a new message may reuse the Packet
+            // Identifier and must be delivered (GitHub issue #616).
+            let next = format!("NEXT-{uid}");
+            resumed
+                .publish_with_packet_id(&topic, next.as_bytes(), QoS::ExactlyOnce, false, false, pid)
+                .await?;
+            match subscriber.recv_message_timeout(Duration::from_secs(5)).await {
+                Some(m) if m.payload.as_ref() == next.as_bytes() => {}
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "new message reusing packet id {pid} was not delivered: {:?}",
+                        other.map(|m| m.payload)
+                    ));
+                }
+            }
             let _ = resumed.disconnect().await;
             let _ = subscriber.disconnect().await;
 
