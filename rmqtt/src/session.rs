@@ -2332,10 +2332,12 @@ async fn _send_retain_messages(
 /// Standalone retain excludeds loader — does not require `SessionState` reference.
 #[cfg(feature = "retain")]
 #[inline]
+#[allow(clippy::too_many_arguments)]
 async fn _send_retain_excludeds(
     scx: &ServerContext,
     id: &Id,
     topic_filter: &TopicFilter,
+    is_shared: bool,
     retain_handling: Option<RetainHandling>,
     prev_opts_is_none: bool,
     qos: QoS,
@@ -2347,6 +2349,10 @@ async fn _send_retain_excludeds(
 
     //MQTT V5: Retain Handling
     let send_retain_enable = match retain_handling {
+        // MQTT 5.0 section 4.8.2: a Shared Subscription gets no Retained
+        // Messages when it is made, otherwise every member of the group would
+        // receive its own copy.
+        _ if is_shared => false,
         Some(RetainHandling::AtSubscribe) => true,
         Some(RetainHandling::AtSubscribeNew) => prev_opts_is_none,
         Some(RetainHandling::NoAtSubscribe) => false,
@@ -2412,6 +2418,7 @@ async fn _send_subscribe_messages(
         &scx,
         &id,
         &topic_filter,
+        shared_group.is_some(),
         retain_handling,
         prev_opts_is_none,
         qos,
