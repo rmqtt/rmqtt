@@ -3,6 +3,7 @@
 //! Wraps [`DefaultRetainStorage`] to provide a [`RetainStorage`] that
 //! enforces configurable message count and payload size limits.
 
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use rmqtt::utils::StatsMergeMode;
 use rmqtt::{
     retain::DefaultRetainStorage,
     retain::RetainStorage,
-    types::{Retain, TopicFilter, TopicName},
+    types::{Retain, Topic, TopicFilter, TopicName},
     Result,
 };
 
@@ -34,6 +35,13 @@ impl RamRetainer {
     #[inline]
     pub(crate) async fn remove_expired_messages(&self) -> usize {
         self.inner.remove_expired_messages().await
+    }
+
+    /// Whether there is a message for this exact topic, expired or not.
+    #[inline]
+    async fn is_stored(&self, topic: &TopicName) -> Result<bool> {
+        let topic = Topic::from_str(topic)?;
+        Ok(!self.inner.messages.read().await.matches(&topic).is_empty())
     }
 }
 
@@ -66,7 +74,12 @@ impl RetainStorage for RamRetainer {
             return Ok(());
         }
 
-        if max_retained_messages > 0 && self.inner.count().await >= max_retained_messages {
+        // Replacing or clearing a message that is already stored does not add one.
+        if max_retained_messages > 0
+            && self.inner.count().await >= max_retained_messages
+            && !retain.publish.payload.is_empty()
+            && !self.is_stored(topic).await?
+        {
             log::warn!(
                 "The retained message has exceeded the maximum limit of: {max_retained_messages}, topic: {topic:?}, retain: {retain:?}"
             );
