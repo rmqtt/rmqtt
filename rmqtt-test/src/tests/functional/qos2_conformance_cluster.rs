@@ -15,7 +15,7 @@
 //!      must carry `in_inflight_pids` so node 2 knows the exchange is still
 //!      pending [MQTT-4.3.3-10];
 //!   4. P resends the PUBLISH with DUP=1 and Packet Identifier 11; node 2 must
-//!      answer PUBREC 0x91 (Packet Identifier in use) and must NOT forward the
+//!      answer PUBREC 0x00 (Success) and must NOT forward the
 //!      message to S a second time.
 //!
 //! A cross-node pub/sub probe (published on node 2, received by S on node 1) is
@@ -252,12 +252,12 @@ async fn run_cluster_dedup() -> Result<(), anyhow::Error> {
     resumed.publish_with_packet_id(&topic, payload.as_bytes(), QoS::ExactlyOnce, false, true, pid).await?;
 
     // The retransmission hits the restored duplicate-QoS 2 state and must be
-    // acknowledged with PUBREC 0x91 for the original Packet Identifier ...
+    // acknowledged with PUBREC 0x00 for the original Packet Identifier ...
     match resumed.recv_pubrec_reason(Duration::from_secs(5)).await {
-        Some((ack_pid, 0x91)) if ack_pid == pid => {}
+        Some((ack_pid, 0x00)) if ack_pid == pid => {}
         Some((ack_pid, rc)) => {
             return Err(anyhow::anyhow!(
-                "PUBREC for packet id {ack_pid} had reason 0x{rc:02X}, expected packet id {pid} with 0x91 (Packet Identifier in use)"
+                "PUBREC for packet id {ack_pid} had reason 0x{rc:02X}, expected packet id {pid} with 0x00 (Success)"
             ));
         }
         None => return Err(anyhow::anyhow!("no PUBREC after the cross-node resumed QoS 2 PUBLISH")),

@@ -1186,6 +1186,9 @@ impl SessionState {
                 let packet_id = Self::packet_id(packet_id)?;
                 // [MQTT-4.3.3-10] Duplicate QoS 2 PUBLISH (same Packet Identifier,
                 // exchange not yet complete): answer PUBREC, do NOT deliver again.
+                // The PUBREC must report success: a code >= 0x80 tells a v5 publisher
+                // to end the exchange without PUBREL, which would leave the identifier
+                // tracked here and drop its next new message [MQTT-4.3.3-9].
                 if self.in_inflight_exist(&packet_id).await {
                     log::debug!(
                         "{} duplicate QoS 2 PUBLISH, packet_id: {}, skip delivery [MQTT-4.3.3-10]",
@@ -1194,9 +1197,7 @@ impl SessionState {
                     );
                     #[cfg(feature = "metrics")]
                     self.scx.metrics.client_publish_duplicate_inc();
-                    let pub_res =
-                        PublishResult::reason_code(PublishAckReason::PacketIdentifierInUse, None, false);
-                    sink.send_publish_received(packet_id, pub_res).await?;
+                    sink.send_publish_received(packet_id, PublishResult::success()).await?;
                     return Ok(());
                 }
                 // Track the inbound QoS 2 exchange before forwarding it: the

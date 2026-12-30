@@ -28,6 +28,8 @@ All notable changes to RMQTT are documented in this file.
 
 ### Bug Fixes
 
+- **Retransmitted QoS 2 PUBLISH no longer blocks its Packet Identifier** (issue #616): a duplicate is now answered with PUBREC 0x00 instead of 0x91, so the publisher completes the exchange with PUBREL and its next message with that identifier is delivered. The duplicate is still not forwarded.
+
 - **Shared Subscriptions Received Retained Messages**: a client that subscribed to `$share/{group}/{filter}` was sent every matching retained message, so each member of the group got its own copy. MQTT 5.0 section 4.8.2 rules that out: retained messages are not sent to a Shared Subscription when it is made. Regression case: `rmqtt-test` (`functional_v5`) `shared_sub_no_retained_v5`.
 - **Re-SUBSCRIBE Was Refused at `max_subscriptions`**: a session that had reached the limit could no longer repeat one of its own topic filters, for example to change the QoS, although this replaces the existing subscription [MQTT-3.8.4-3] and adds none. The limit now only applies to filters the session does not have yet. Regression case: `rmqtt-test` (`functional_v5`) `plugin_limit_max_subscriptions`.
 - **Retained Messages Were Frozen at `max_retained_messages`**: once the limit was reached, `rmqtt-retainer` refused every retained message, also for topics that already had one. The stored message could not be replaced, and with the default `ram` storage it could not be cleared with an empty payload either, so clearing messages could not free any room. As documented, only messages for new topics are refused now. Unit tests: `tests::stored_topics_can_be_changed_at_the_limit_ram` and `_sled`.
