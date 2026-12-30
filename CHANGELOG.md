@@ -28,6 +28,7 @@ All notable changes to RMQTT are documented in this file.
 
 ### Bug Fixes
 
+- **MQTT 5.0 Subscribers Lost the Topic of Messages From MQTT 3.1.1 Publishers**: with a non-zero Topic Alias Maximum on both sides, the broker assigned a Topic Alias to a message that has no properties, but dropped the alias because it only wrote it into existing properties. The first `PUBLISH` did not define the alias and every following one had an empty Topic Name and no alias, a Protocol Error for the client. The Subscription Identifier and the Message Expiry Interval of such messages were lost the same way. Regression case: `rmqtt-test` (`functional_v5`) `topic_alias_v5_from_v311_publisher`.
 - **Invalid Topic Names Are Refused** (issue #615): a PUBLISH whose Topic Name contains `+`, `#` or U+0000 was acknowledged and could be delivered with that name ([MQTT-3.3.2-2]). It now closes the connection (MQTT 5.0: DISCONNECT `0x90` first), and a CONNECT with such a Will Topic is refused (CONNACK `0x90` for MQTT 5.0; `0x03` for 3.1.1, the code already used for other malformed CONNECTs). Regression case: `rmqtt-test` `topic_name_reject`.
 
 - **Egress Bridges Validate Local Topic Filters** (issue #542): the Kafka, NATS, Pulsar and ReductStore egress bridges now refuse to start when an enabled entry's `local.topic_filter` is malformed, empty or a `$share/`, `$limit/` or `$exclusive/` form, naming the field, as the MQTT egress bridge already does.
