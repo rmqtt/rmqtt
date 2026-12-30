@@ -258,7 +258,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 类别 | 用例 |
 |------|------|
 | 连接 | `connect_v311` / `empty_client_id` / `multiple_connections` / `session_present_fresh` / `wrong_protocol_name` / `unsupported_level` / `reserved_flag` / `second_connect` [MQTT-3.1.0-2] / `long_client_id` / `client_id_65535` / `assigned_client_id` / `invalid_utf8_client_id` / `invalid_utf8_username` / `invalid_utf8_will_topic` / `username_flag_mismatch` / `password_flag_mismatch` / `will_flag_zero_but_qos_set` / `will_qos3` / `will_not_fire_on_rejected_connect` |
-| 发布/订阅 | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
+| 发布/订阅 | `pubsub_v311_qos0/1/2` / `publish_wildcard_reject` / `topic_name_reject` / `qos_downgrade_v311` / `ordering_qos2_v311` |
 | QoS 2 / 恢复 | `qos2_replayed_publish_dedup_v311` [MQTT-4.3.3-10] / `qos2_pubrel_resend_on_resume_v311` [MQTT-4.4.0-1] / `qos2_duplicate_detection` / `qos1_publish_resend_on_resume_v311` / `qos2_broker_to_client_no_pubrec_v311` / `issue575_stray_puback_resume_control_v311` / `issue575_stray_puback_does_not_complete_qos2_v311`（issue #575：stray QoS 1 PUBACK 不得结束在途 QoS 2 交换；会话恢复仍须以 DUP=1 原 packet id 重发未确认的 QoS 2 PUBLISH） |
 | 保留消息 | `retain_v311_store_and_deliver` / `empty_payload_deletes` [MQTT-3.3.1-9] / `overwrite` / `live_message_not_retained` / `live_publish_keeps_retained` / `will` / `restart_recovery` |
 | 遗嘱消息 | `last_will_v311` / `qos0` / `qos1` / `qos2` / `clean` / `unclean` / `invalid_utf8_payload` / `keepalive_timeout` |
