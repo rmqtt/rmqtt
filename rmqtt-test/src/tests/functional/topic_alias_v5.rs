@@ -620,3 +620,129 @@ impl TestCase for TopicAliasV5OverMaxTest {
         Duration::from_secs(15)
     }
 }
+
+/// A v5 subscriber must be able to resolve every PUBLISH of a v3.1.1 publisher.
+///
+/// The broker assigns a Topic Alias on the first PUBLISH and sends an empty
+/// Topic Name from the second one on, so the alias has to be on both
+/// (MQTT 5.0 section 3.3.2.1). A v3.1.1 PUBLISH has no properties; the broker used to drop
+/// the alias for lack of a place to put it, and the Subscription Identifier
+/// [MQTT-3.3.4-3] and the Message Expiry Interval with it.
+pub struct TopicAliasV5FromV311PublisherTest;
+
+impl TestCase for TopicAliasV5FromV311PublisherTest {
+    fn name(&self) -> &str {
+        "topic_alias_v5_from_v311_publisher"
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let start = Instant::now();
+        const TOPIC: &[u8] = b"alias/from/v311";
+
+        /// What this case looks at in a PUBLISH.
+        #[derive(Debug)]
+        struct Publish {
+            topic: Vec<u8>,
+            alias: Option<u16>,
+            sub_id: Option<u8>,
+            expiry: bool,
+        }
+
+        // Decodes a QoS 0 PUBLISH.
+        fn parse_publish(pkt: &[u8]) -> anyhow::Result<Publish> {
+            if pkt[0] & 0xF0 != 0x30 {
+                return Err(anyhow::anyhow!("expected PUBLISH, got {pkt:02x?}"));
+            }
+            // Every packet of this case is shorter than 128 bytes: one length byte.
+            let topic_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
+            let topic = pkt[4..4 + topic_len].to_vec();
+            let mut props = &pkt[5 + topic_len..5 + topic_len + pkt[4 + topic_len] as usize];
+            let (mut alias, mut sub_id, mut expiry) = (None, None, false);
+            while let Some((id, rest)) = props.split_first() {
+                props = match id {
+                    0x02 => {
+                        expiry = true;
+                        &rest[4..]
+                    }
+                    0x0B => {
+                        sub_id = Some(rest[0]);
+                        &rest[1..]
+                    }
+                    0x23 => {
+                        alias = Some(u16::from_be_bytes([rest[0], rest[1]]));
+                        &rest[2..]
+                    }
+                    _ => return Err(anyhow::anyhow!("unexpected property {id:#04x} in {pkt:02x?}")),
+                };
+            }
+            Ok(Publish { topic, alias, sub_id, expiry })
+        }
+
+        let run = || -> anyhow::Result<()> {
+            let mut sub = TcpStream::connect(&ctx.config.broker_addr)?;
+            sub.set_read_timeout(Some(Duration::from_secs(5)))?;
+            // v5 CONNECT, clean start, Topic Alias Maximum = 10
+            let mut body = b"\x00\x04MQTT\x05\x02\x00\x3c\x03\x22\x00\x0a\x00\x08v5-al-s1".to_vec();
+            let mut pkt = vec![0x10];
+            pkt.extend(encode_remaining_length(body.len()));
+            pkt.append(&mut body);
+            sub.write_all(&pkt)?;
+            let connack = read_full_packet(&mut sub)?;
+            if connack[0] != 0x20 || connack[3] != 0 {
+                return Err(anyhow::anyhow!("CONNECT refused: {connack:02x?}"));
+            }
+
+            // SUBSCRIBE QoS 0 with Subscription Identifier 7
+            let mut body = b"\x00\x01\x02\x0b\x07".to_vec();
+            body.extend((TOPIC.len() as u16).to_be_bytes());
+            body.extend(TOPIC);
+            body.push(0x00);
+            let mut pkt = vec![0x82];
+            pkt.extend(encode_remaining_length(body.len()));
+            pkt.append(&mut body);
+            sub.write_all(&pkt)?;
+            let suback = read_full_packet(&mut sub)?;
+            if suback[0] != 0x90 || suback.last().is_none_or(|rc| *rc >= 0x80) {
+                return Err(anyhow::anyhow!("SUBSCRIBE refused: {suback:02x?}"));
+            }
+
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(async {
+                let publisher = crate::mqtt::v311::MqttV311Client::connect(
+                    &ctx.config.broker_addr,
+                    "v5-al-p1",
+                    ctx.config.connect_timeout,
+                )
+                .await?;
+                for payload in [b"m0", b"m1"] {
+                    publisher.publish(std::str::from_utf8(TOPIC)?, payload, QoS::AtMostOnce, false).await?;
+                }
+                publisher.disconnect().await
+            })?;
+
+            let first = parse_publish(&read_full_packet(&mut sub)?)?;
+            let second = parse_publish(&read_full_packet(&mut sub)?)?;
+            if first.topic != TOPIC || first.alias.is_none() {
+                return Err(anyhow::anyhow!("first PUBLISH does not define the alias: {first:?}"));
+            }
+            if !second.topic.is_empty() || second.alias != first.alias {
+                return Err(anyhow::anyhow!("second PUBLISH does not use the alias: {second:?}"));
+            }
+            for publish in [&first, &second] {
+                if publish.sub_id != Some(7) || !publish.expiry {
+                    return Err(anyhow::anyhow!("properties are missing: {first:?} {second:?}"));
+                }
+            }
+            Ok(())
+        };
+
+        match run() {
+            Ok(()) => TestResult::passed(self.name(), "functional_v5", start.elapsed()),
+            Err(e) => TestResult::failed(self.name(), "functional_v5", start.elapsed(), e.to_string()),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(15)
+    }
+}

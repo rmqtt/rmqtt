@@ -100,6 +100,7 @@ use crate::queue::{self, Limiter, Policy};
 use crate::shared::MessageLoadCallback;
 #[cfg(feature = "retain")]
 use crate::shared::RetainLoadCallback;
+use crate::topic::is_valid_topic_name;
 use crate::types::*;
 use crate::utils::timestamp_millis;
 use crate::Result;
@@ -1260,6 +1261,16 @@ impl SessionState {
             publish.deref_mut().topic = client_topic_aliases
                 .set_and_get(publish.properties.as_ref().and_then(|p| p.topic_alias), publish.topic.clone())
                 .await?;
+        }
+
+        // [MQTT-3.3.2-2] A Topic Name has no wildcards, nor U+0000 (§1.5.4).
+        // Checked after alias resolution, which may supply the name.
+        if !is_valid_topic_name(&publish.topic) {
+            return Err(MqttError::PublishAckReason(
+                PublishAckReason::TopicNameInvalid,
+                ByteString::from_static("topic name invalid"),
+            )
+            .into());
         }
 
         let from = From::from_custom(self.id.clone());

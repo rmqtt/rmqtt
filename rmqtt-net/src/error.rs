@@ -106,6 +106,9 @@ impl ToReasonCode for MqttError {
             | MqttError::WriteTimeout
             | MqttError::FlushTimeout
             | MqttError::CloseTimeout => DisconnectReasonCode::KeepAliveTimeout,
+            MqttError::PublishAckReason(PublishAckReason::TopicNameInvalid, _) => {
+                DisconnectReasonCode::TopicNameInvalid
+            }
             MqttError::PublishAckReason(_, _) => DisconnectReasonCode::ImplementationSpecificError,
             MqttError::ServiceUnavailable => DisconnectReasonCode::ServerBusy,
             MqttError::InvalidProtocol => DisconnectReasonCode::ProtocolError,

@@ -44,6 +44,7 @@ use crate::context::ServerContext;
 use crate::net::v3;
 use crate::net::MqttError;
 use crate::session::{Session, SessionState};
+use crate::topic::is_valid_topic_name;
 use crate::types::{
     ClientId, ConnectAckReason, ConnectInfo, Id, ListenerConfig, ListenerId, Message, OfflineSession,
     SessionSubs, Sink,
@@ -248,6 +249,16 @@ async fn _handshake(
         return Err((
             ConnectAckReason::V3(ConnectAckReasonV3::IdentifierRejected),
             anyhow!("client_id is too long"),
+            Some(connect_info.clone()),
+        ));
+    }
+
+    //The Will Topic becomes the Topic Name of the Will Message. 3.1.1 has no
+    //return code for a bad one, so answer as for other malformed CONNECTs.
+    if connect_info.last_will().is_some_and(|lw| !is_valid_topic_name(lw.topic())) {
+        return Err((
+            ConnectAckReason::V3(ConnectAckReasonV3::ServiceUnavailable),
+            anyhow!("will topic name is invalid"),
             Some(connect_info.clone()),
         ));
     }
