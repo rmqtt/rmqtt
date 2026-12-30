@@ -1438,6 +1438,7 @@ fn build_functional_v5_suite() -> TestSuite {
     // Topic alias edge cases
     suite.add(TopicAliasV5UnknownAliasTest);
     suite.add(TopicAliasV5FromV311PublisherTest);
+    suite.add(TopicAliasV5DiscardedPublishTest);
     // Wildcard matching edge cases
     suite.add(WildcardV5CaseSensitiveTest);
     suite.add(WildcardV5LeadingSlashTest);

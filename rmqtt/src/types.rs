@@ -1595,6 +1595,8 @@ where
                 };
 
                 p.topic = topic.unwrap_or_default();
+                // The Topic Name goes out with a new alias only on this packet.
+                let new_alias_topic = (alias.is_some() && !p.topic.is_empty()).then(|| p.topic.clone());
 
                 // A message without properties, e.g. from an MQTT 3.1.1 publisher,
                 // needs them here: once the alias is assigned, the following
@@ -1609,6 +1611,10 @@ where
                     Err(e) if crate::net::is_over_max_packet_size(&e) => {
                         // [MQTT-3.1.2-25]: too large to send, so discard it without sending it.
                         // The caller treats this as a completed delivery.
+                        // The client never saw the alias this packet would have set, so forget it.
+                        if let (Some(aliases), Some(topic)) = (server_topic_aliases, new_alias_topic) {
+                            aliases.remove(&topic).await;
+                        }
                         return Ok(PublishOutcome::DiscardedTooLarge);
                     }
                     Err(e) => return Err(e),
@@ -2914,6 +2920,13 @@ impl ServerTopicAliases {
         };
         self.aliases.write().await.insert(topic.clone(), alias);
         (Some(topic), Some(alias))
+    }
+
+    /// Releases the alias of `topic`. Call it only for the newest alias: `get`
+    /// numbers the next one from the map's length.
+    #[inline]
+    async fn remove(&self, topic: &TopicName) {
+        self.aliases.write().await.remove(topic);
     }
 }
 
