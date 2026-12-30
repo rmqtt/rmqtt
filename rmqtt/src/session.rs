@@ -100,6 +100,7 @@ use crate::queue::{self, Limiter, Policy};
 use crate::shared::MessageLoadCallback;
 #[cfg(feature = "retain")]
 use crate::shared::RetainLoadCallback;
+use crate::topic::is_valid_topic_name;
 use crate::types::*;
 use crate::utils::timestamp_millis;
 use crate::Result;
@@ -1262,6 +1263,16 @@ impl SessionState {
                 .await?;
         }
 
+        // [MQTT-3.3.2-2] A Topic Name has no wildcards, nor U+0000 (§1.5.4).
+        // Checked after alias resolution, which may supply the name.
+        if !is_valid_topic_name(&publish.topic) {
+            return Err(MqttError::PublishAckReason(
+                PublishAckReason::TopicNameInvalid,
+                ByteString::from_static("topic name invalid"),
+            )
+            .into());
+        }
+
         let from = From::from_custom(self.id.clone());
 
         #[cfg(feature = "delayed")]
@@ -1571,12 +1582,6 @@ impl SessionState {
     async fn _subscribe(&self, mut sub: Subscribe) -> Result<SubscribeReturn> {
         let listen_cfg = self.listen_cfg();
 
-        if listen_cfg.max_subscriptions > 0
-            && (self.subscriptions().await?.len().await >= listen_cfg.max_subscriptions)
-        {
-            return Err(MqttError::TooManySubscriptions.into());
-        }
-
         if listen_cfg.max_topic_levels > 0
             && Topic::from_str(&sub.topic_filter)?.len() > listen_cfg.max_topic_levels
         {
@@ -1619,6 +1624,16 @@ impl SessionState {
         //adjust topic filter
         if let Some(topic_filter) = topic_filter {
             sub.topic_filter = topic_filter;
+        }
+
+        // Checked with the final topic filter: replacing an existing subscription
+        // [MQTT-3.8.4-3] adds none, so it stays possible at the limit.
+        if listen_cfg.max_subscriptions > 0 {
+            let subs = self.subscriptions().await?;
+            let subs = subs.read().await;
+            if subs.len() >= listen_cfg.max_subscriptions && !subs.contains_key(&sub.topic_filter) {
+                return Err(MqttError::TooManySubscriptions.into());
+            }
         }
 
         //hook, client_subscribe_check_acl

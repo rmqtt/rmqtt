@@ -1261,6 +1261,15 @@ impl fmt::Debug for LastWill<'_> {
 }
 
 impl LastWill<'_> {
+    /// The Topic Name the Will Message is published to.
+    #[inline]
+    pub fn topic(&self) -> &str {
+        match self {
+            LastWill::V3(lw) => &lw.topic,
+            LastWill::V5(lw) => &lw.topic,
+        }
+    }
+
     #[inline]
     pub fn will_delay_interval(&self) -> Option<Duration> {
         match self {
@@ -1587,7 +1596,11 @@ where
 
                 p.topic = topic.unwrap_or_default();
 
-                if let Some(properties) = &mut p.properties {
+                // A message without properties, e.g. from an MQTT 3.1.1 publisher,
+                // needs them here: once the alias is assigned, the following
+                // messages on this topic carry the alias instead of the topic.
+                if p.properties.is_some() || message_expiry_interval.is_some() || alias.is_some() {
+                    let properties = p.properties.get_or_insert_with(Default::default);
                     properties.message_expiry_interval = message_expiry_interval;
                     properties.topic_alias = alias;
                 }

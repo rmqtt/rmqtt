@@ -434,8 +434,11 @@ impl Router for DefaultRouter {
     async fn add(&self, topic_filter: &str, id: Id, opts: SubscriptionOptions) -> Result<()> {
         log::debug!("{id:?} add, topic_filter: {topic_filter:?}");
         let topic = Topic::from_str(topic_filter)?;
+        // Hold the topic tree lock until the relation is in place, so that a
+        // concurrent `remove` cannot take the filter out of the tree in between.
+        let mut topics = self.topics.write().await;
         //add to topic tree
-        self.topics.write().await.insert(&topic, ());
+        topics.insert(&topic, ());
         //add to subscribe relations
         let old = self
             .relations
@@ -482,11 +485,14 @@ impl Router for DefaultRouter {
 
         let remove_ok = if let Some((is_empty, remove_ok)) = res {
             if is_empty {
-                if self.relations.remove(topic_filter).is_some() {
-                    self.topics_count.dec();
-                }
                 let topic = Topic::from_str(topic_filter)?;
-                self.topics.write().await.remove(&topic, &());
+                let mut topics = self.topics.write().await;
+                // Another client may have subscribed to this filter since the
+                // relations were found empty: check again under the lock `add` holds.
+                if self.relations.remove_if(topic_filter, |_, rels| rels.is_empty()).is_some() {
+                    self.topics_count.dec();
+                    topics.remove(&topic, &());
+                }
             }
             remove_ok
         } else {
@@ -641,5 +647,48 @@ impl Router for DefaultRouter {
     #[inline]
     fn relations(&self) -> &AllRelationsMap {
         &self.relations
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ClientId;
+
+    fn id(client_id: &str) -> Id {
+        Id::from(1, ClientId::from(client_id.to_owned()))
+    }
+
+    /// The last subscriber of a filter leaves while another client subscribes to
+    /// it: the new subscription has to survive.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_remove_keeps_a_new_subscription() {
+        let router = DefaultRouter::new(None);
+        let topic = Topic::from_str("a/b").unwrap();
+        // An `Id` holds its creation time, so each client needs one and the same.
+        let (leaving, joining) = (id("leaving"), id("joining"));
+        for i in 0..20_000 {
+            router.add("a/b", leaving.clone(), SubscriptionOptions::default()).await.unwrap();
+
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let (r, b, leaving) = (router.clone(), barrier.clone(), leaving.clone());
+            let leave = tokio::spawn(async move {
+                b.wait().await;
+                r.remove("a/b", leaving).await
+            });
+            barrier.wait().await;
+            router.add("a/b", joining.clone(), SubscriptionOptions::default()).await.unwrap();
+            assert!(leave.await.unwrap().unwrap());
+
+            assert!(router.topics.read().await.is_match(&topic), "round {i}: not in the topic tree");
+            assert!(
+                router.relations.get("a/b").is_some_and(|rels| rels.contains_key("joining")),
+                "round {i}: the relation is lost"
+            );
+
+            assert!(router.remove("a/b", joining.clone()).await.unwrap());
+            assert!(!router.topics.read().await.is_match(&topic));
+            assert_eq!((router.topics_count.count(), router.relations_count.count()), (0, 0));
+        }
     }
 }

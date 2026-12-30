@@ -59,6 +59,7 @@ use crate::codec::v5::{Connect as ConnectV5, ConnectAck, ConnectAckReason as Con
 use crate::context::ServerContext;
 use crate::net::v5;
 use crate::session::{Session, SessionState};
+use crate::topic::is_valid_topic_name;
 use crate::types::{
     ClientId, ConnectAckReason, ConnectInfo, Id, ListenerConfig, ListenerId, Message, OfflineSession,
     SessionSubs, Sink,
@@ -266,6 +267,15 @@ async fn _handshake(
         return Err((
             ConnectAckReason::V5(ConnectAckReasonV5::BadAuthenticationMethod),
             anyhow!("extended Auth is not supported"),
+            Some(connect_info.clone()),
+        ));
+    }
+
+    //The Will Topic becomes the Topic Name of the Will Message.
+    if connect_info.last_will().is_some_and(|lw| !is_valid_topic_name(lw.topic())) {
+        return Err((
+            ConnectAckReason::V5(ConnectAckReasonV5::TopicNameInvalid),
+            anyhow!("will topic name is invalid"),
             Some(connect_info.clone()),
         ));
     }
