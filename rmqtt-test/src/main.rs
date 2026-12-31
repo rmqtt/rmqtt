@@ -580,6 +580,7 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(OfflineQueueV311Test);
     // Wildcard publish rejection
     suite.add(PublishWildcardRejectTest);
+    suite.add(TopicNameRejectTest);
     // Dollar topics ($SYS)
     suite.add(DollarTopicsTest);
     // Non-leading `$` levels (GitHub issue #537)

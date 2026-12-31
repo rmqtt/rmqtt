@@ -1261,6 +1261,15 @@ impl fmt::Debug for LastWill<'_> {
 }
 
 impl LastWill<'_> {
+    /// The Topic Name the Will Message is published to.
+    #[inline]
+    pub fn topic(&self) -> &str {
+        match self {
+            LastWill::V3(lw) => &lw.topic,
+            LastWill::V5(lw) => &lw.topic,
+        }
+    }
+
     #[inline]
     pub fn will_delay_interval(&self) -> Option<Duration> {
         match self {

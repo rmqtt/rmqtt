@@ -337,15 +337,24 @@ pub enum Permission {
     Deny,
 }
 
-impl TryFrom<&str> for Permission {
-    type Error = Error;
+impl FromStr for Permission {
+    type Err = Error;
     #[inline]
-    fn try_from(s: &str) -> std::result::Result<Self, Self::Error> {
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s {
             "allow" => Ok(Permission::Allow),
             "deny" => Ok(Permission::Deny),
             _ => Err(anyhow!("Unknown Permission")),
         }
+    }
+}
+
+#[allow(unknown_lints, clippy::try_from_instead_of_from_str)]
+impl TryFrom<&str> for Permission {
+    type Error = Error;
+    #[inline]
+    fn try_from(s: &str) -> std::result::Result<Self, Self::Error> {
+        s.parse()
     }
 }
 
@@ -364,16 +373,25 @@ pub enum Action {
     Subscribe,
 }
 
-impl TryFrom<&str> for Action {
-    type Error = Error;
+impl FromStr for Action {
+    type Err = Error;
     #[inline]
-    fn try_from(s: &str) -> std::result::Result<Self, Self::Error> {
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s {
             "all" => Ok(Action::All),
             "publish" => Ok(Action::Publish),
             "subscribe" => Ok(Action::Subscribe),
             _ => Err(anyhow!("Unknown Action")),
         }
+    }
+}
+
+#[allow(unknown_lints, clippy::try_from_instead_of_from_str)]
+impl TryFrom<&str> for Action {
+    type Error = Error;
+    #[inline]
+    fn try_from(s: &str) -> std::result::Result<Self, Self::Error> {
+        s.parse()
     }
 }
 
