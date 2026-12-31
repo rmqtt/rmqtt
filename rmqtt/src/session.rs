@@ -1186,6 +1186,9 @@ impl SessionState {
                 let packet_id = Self::packet_id(packet_id)?;
                 // [MQTT-4.3.3-10] Duplicate QoS 2 PUBLISH (same Packet Identifier,
                 // exchange not yet complete): answer PUBREC, do NOT deliver again.
+                // The PUBREC must report success: a code >= 0x80 tells a v5 publisher
+                // to end the exchange without PUBREL, which would leave the identifier
+                // tracked here and drop its next new message [MQTT-4.3.3-9].
                 if self.in_inflight_exist(&packet_id).await {
                     log::debug!(
                         "{} duplicate QoS 2 PUBLISH, packet_id: {}, skip delivery [MQTT-4.3.3-10]",
@@ -1194,9 +1197,7 @@ impl SessionState {
                     );
                     #[cfg(feature = "metrics")]
                     self.scx.metrics.client_publish_duplicate_inc();
-                    let pub_res =
-                        PublishResult::reason_code(PublishAckReason::PacketIdentifierInUse, None, false);
-                    sink.send_publish_received(packet_id, pub_res).await?;
+                    sink.send_publish_received(packet_id, PublishResult::success()).await?;
                     return Ok(());
                 }
                 // Track the inbound QoS 2 exchange before forwarding it: the
@@ -1582,12 +1583,6 @@ impl SessionState {
     async fn _subscribe(&self, mut sub: Subscribe) -> Result<SubscribeReturn> {
         let listen_cfg = self.listen_cfg();
 
-        if listen_cfg.max_subscriptions > 0
-            && (self.subscriptions().await?.len().await >= listen_cfg.max_subscriptions)
-        {
-            return Err(MqttError::TooManySubscriptions.into());
-        }
-
         if listen_cfg.max_topic_levels > 0
             && Topic::from_str(&sub.topic_filter)?.len() > listen_cfg.max_topic_levels
         {
@@ -1630,6 +1625,16 @@ impl SessionState {
         //adjust topic filter
         if let Some(topic_filter) = topic_filter {
             sub.topic_filter = topic_filter;
+        }
+
+        // Checked with the final topic filter: replacing an existing subscription
+        // [MQTT-3.8.4-3] adds none, so it stays possible at the limit.
+        if listen_cfg.max_subscriptions > 0 {
+            let subs = self.subscriptions().await?;
+            let subs = subs.read().await;
+            if subs.len() >= listen_cfg.max_subscriptions && !subs.contains_key(&sub.topic_filter) {
+                return Err(MqttError::TooManySubscriptions.into());
+            }
         }
 
         //hook, client_subscribe_check_acl
@@ -2328,10 +2333,12 @@ async fn _send_retain_messages(
 /// Standalone retain excludeds loader — does not require `SessionState` reference.
 #[cfg(feature = "retain")]
 #[inline]
+#[allow(clippy::too_many_arguments)]
 async fn _send_retain_excludeds(
     scx: &ServerContext,
     id: &Id,
     topic_filter: &TopicFilter,
+    is_shared: bool,
     retain_handling: Option<RetainHandling>,
     prev_opts_is_none: bool,
     qos: QoS,
@@ -2343,6 +2350,10 @@ async fn _send_retain_excludeds(
 
     //MQTT V5: Retain Handling
     let send_retain_enable = match retain_handling {
+        // MQTT 5.0 section 4.8.2: a Shared Subscription gets no Retained
+        // Messages when it is made, otherwise every member of the group would
+        // receive its own copy.
+        _ if is_shared => false,
         Some(RetainHandling::AtSubscribe) => true,
         Some(RetainHandling::AtSubscribeNew) => prev_opts_is_none,
         Some(RetainHandling::NoAtSubscribe) => false,
@@ -2408,6 +2419,7 @@ async fn _send_subscribe_messages(
         &scx,
         &id,
         &topic_filter,
+        shared_group.is_some(),
         retain_handling,
         prev_opts_is_none,
         qos,

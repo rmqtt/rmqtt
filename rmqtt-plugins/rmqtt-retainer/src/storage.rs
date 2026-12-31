@@ -30,7 +30,7 @@ use rmqtt::utils::RateCounter;
 use rmqtt::{
     retain::RetainStorage,
     retain::{RetainSyncMode, RetainTree},
-    types::{NodeId, Retain, TimedValue, TimestampMillis, Topic, TopicFilter, TopicName},
+    types::{HashMap, NodeId, Retain, TimedValue, TimestampMillis, Topic, TopicFilter, TopicName},
     utils::{timestamp_millis, StatsMergeMode},
     Result,
 };
@@ -399,15 +399,16 @@ impl RetainerInner {
             (cfg.max_retained_messages as usize, *cfg.max_payload_size, cfg.retained_message_ttl)
         };
 
-        let mut insert_batch: Vec<(Vec<u8>, StoredMsg)> = Vec::with_capacity(msgs.len());
-        let mut remove_keys: Vec<Vec<u8>> = Vec::with_capacity(msgs.len());
-        let mut expire_tasks: Vec<(Vec<u8>, i64)> = Vec::new();
+        // Removes and inserts are written as two separate batches, so keep only
+        // the last operation on each topic: `None` removes the message, `Some`
+        // stores it with its TTL in milliseconds.
+        let mut ops: HashMap<Vec<u8>, Option<(StoredMsg, Option<i64>)>> = HashMap::default();
         let mut count = 0;
         for (topic_name, retain, expiry_interval) in msgs {
             let store_topic_name = [RETAIN_MESSAGES_PREFIX, topic_name.as_bytes().as_ref()].concat();
             if retain.publish.payload.is_empty() {
                 //remove retain messagge
-                remove_keys.push(store_topic_name);
+                ops.insert(store_topic_name, None);
                 // Remove from in-memory topics tree
                 if let Ok(topic) = Topic::from_str(topic_name.as_ref()) {
                     let mut guard = self.topics.write().await;
@@ -440,10 +441,7 @@ impl RetainerInner {
                     .map(|expiry_interval_millis| timestamp_millis() + expiry_interval_millis);
 
                 let smsg: StoredMsg = (retain, expiry_time_at);
-                if let Some(expiry_interval_millis) = expiry_interval_millis {
-                    expire_tasks.push((store_topic_name.clone(), expiry_interval_millis));
-                }
-                insert_batch.push((store_topic_name.clone(), smsg));
+                ops.insert(store_topic_name, Some((smsg, expiry_interval_millis)));
 
                 // Update in-memory topics tree
                 if let Ok(topic) = Topic::from_str(topic_name.as_ref()) {
@@ -454,6 +452,21 @@ impl RetainerInner {
                 }
 
                 count += 1;
+            }
+        }
+
+        let mut insert_batch: Vec<(Vec<u8>, StoredMsg)> = Vec::with_capacity(ops.len());
+        let mut remove_keys: Vec<Vec<u8>> = Vec::new();
+        let mut expire_tasks: Vec<(Vec<u8>, i64)> = Vec::new();
+        for (key, op) in ops {
+            match op {
+                None => remove_keys.push(key),
+                Some((smsg, expiry_interval_millis)) => {
+                    if let Some(expiry_interval_millis) = expiry_interval_millis {
+                        expire_tasks.push((key.clone(), expiry_interval_millis));
+                    }
+                    insert_batch.push((key, smsg));
+                }
             }
         }
 
@@ -519,11 +532,17 @@ impl RetainerInner {
             return Ok(false);
         }
 
-        if max_retained_messages > 0 && self.topics.read().await.values_size() >= max_retained_messages {
-            log::warn!(
-                "The retained message has exceeded the maximum limit of: {max_retained_messages}, topic: {topic:?}, retain: {retain:?}"
-            );
-            return Ok(false);
+        if max_retained_messages > 0 {
+            let topics = self.topics.read().await;
+            // Replacing a message that is already stored does not add one.
+            if topics.values_size() >= max_retained_messages
+                && topics.matches(&Topic::from_str(topic)?).is_empty()
+            {
+                log::warn!(
+                    "The retained message has exceeded the maximum limit of: {max_retained_messages}, topic: {topic:?}, retain: {retain:?}"
+                );
+                return Ok(false);
+            }
         }
 
         Ok(true)
@@ -932,5 +951,85 @@ impl RetainStorage for Retainer {
         #[cfg(feature = "rate-counter")]
         self.sync_rate_counter.inc();
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "sled"))]
+mod tests {
+    use super::*;
+    use rmqtt::{
+        context::ServerContext,
+        types::{CodecPublish, From, Id, QoS},
+    };
+
+    use crate::RetainerPlugin;
+
+    fn msg(topic: &str, payload: &str, expiry_interval: Option<Duration>) -> Msg {
+        let publish = CodecPublish {
+            dup: false,
+            retain: true,
+            qos: QoS::AtMostOnce,
+            topic: topic.into(),
+            packet_id: None,
+            properties: None,
+            payload: payload.as_bytes().to_vec().into(),
+        };
+        let from = From::from_custom(Id::from(1, "retainer-test".into()));
+        (topic.into(), Retain { msg_id: None, from, publish: publish.into() }, expiry_interval)
+    }
+
+    async fn payload(retainer: &Retainer, topic: &str) -> Option<Vec<u8>> {
+        let retains = retainer.get_message(&topic.into()).await.unwrap();
+        retains.first().map(|(_, retain)| retain.publish.payload.to_vec())
+    }
+
+    /// Several operations on one topic can end up in the same batch. The last
+    /// one decides what is stored, and with which TTL.
+    #[test]
+    fn last_operation_on_a_topic_in_a_batch_wins() {
+        let dir = std::env::temp_dir().join(format!("rmqtt-retainer-batch-{}", std::process::id()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let stored = rt.block_on(async {
+            const NAME: &str = "rmqtt-retainer";
+            // TOML literal string: no escapes, so that a Windows path is fine, too.
+            let cfg = format!(
+                "storage.type = \"sled\"\nstorage.sled.path = '{}'\nstorage.sled.cache_capacity = \"10M\"",
+                dir.display()
+            );
+            let scx = ServerContext::new().plugins_config_map_add(NAME, cfg).build().await;
+            let plugin = RetainerPlugin::new(scx, NAME).await.unwrap();
+            let retainer = match &plugin.retainer {
+                crate::Retainer::Storage(r) => r.clone(),
+                #[allow(unreachable_patterns)]
+                _ => unreachable!(),
+            };
+
+            let ttl = Some(Duration::from_millis(500));
+            retainer
+                ._batch_store_new(vec![
+                    msg("cleared", "1", None),
+                    msg("cleared", "", None),
+                    msg("set/again", "1", None),
+                    msg("set/again", "", None),
+                    msg("set/again", "2", None),
+                    msg("ttl/dropped", "1", ttl),
+                    msg("ttl/dropped", "2", None),
+                ])
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+
+            [
+                payload(&retainer, "cleared").await,
+                payload(&retainer, "set/again").await,
+                payload(&retainer, "ttl/dropped").await,
+            ]
+        });
+        // The sled backend keeps a blocking task running that never ends, so do
+        // not wait for the runtime.
+        rt.shutdown_background();
+        let _ = std::fs::remove_dir_all(dir);
+
+        assert_eq!(stored, [None, Some(b"2".to_vec()), Some(b"2".to_vec())]);
     }
 }

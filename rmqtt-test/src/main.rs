@@ -1295,6 +1295,7 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(FlowControlV5Test);
     // Shared subscriptions
     suite.add(SharedSubV5Test);
+    suite.add(SharedSubNoRetainedV5Test);
     // V5 CONNACK property checks
     suite.add(AssignedClientIdV5Test);
     // Empty ClientId + CleanStart = 0 must be rejected with 0x85 (MQTT-3.1.3-8)
@@ -1452,6 +1453,8 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(SessionV5ExpiryCleanupTest);
     // Topic alias edge cases
     suite.add(TopicAliasV5UnknownAliasTest);
+    suite.add(TopicAliasV5FromV311PublisherTest);
+    suite.add(TopicAliasV5DiscardedPublishTest);
     // Wildcard matching edge cases
     suite.add(WildcardV5CaseSensitiveTest);
     suite.add(WildcardV5LeadingSlashTest);

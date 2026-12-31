@@ -261,13 +261,13 @@ async fn run_dedup_after_restart_storage() -> Result<(), anyhow::Error> {
     resumed.publish_with_packet_id(&topic, payload.as_bytes(), QoS::ExactlyOnce, false, true, pid).await?;
 
     // The retransmission hits the duplicate-QoS 2 branch and must be
-    // acknowledged with PUBREC 0x91 (Packet Identifier in use) for the
+    // acknowledged with PUBREC 0x00 (Success) for the
     // original Packet Identifier [MQTT-4.3.3-10] ...
     match resumed.recv_pubrec_reason(Duration::from_secs(5)).await {
-        Some((ack_pid, 0x91)) if ack_pid == pid => {}
+        Some((ack_pid, 0x00)) if ack_pid == pid => {}
         Some((ack_pid, rc)) => {
             return Err(anyhow::anyhow!(
-                "PUBREC for packet id {ack_pid} had reason 0x{rc:02X}, expected packet id {pid} with 0x91 (Packet Identifier in use)"
+                "PUBREC for packet id {ack_pid} had reason 0x{rc:02X}, expected packet id {pid} with 0x00 (Success)"
             ));
         }
         None => return Err(anyhow::anyhow!("no PUBREC after the resumed QoS 2 PUBLISH")),
