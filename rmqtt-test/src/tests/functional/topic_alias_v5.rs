@@ -746,3 +746,86 @@ impl TestCase for TopicAliasV5FromV311PublisherTest {
         Duration::from_secs(15)
     }
 }
+
+/// A PUBLISH the broker discards as larger than the subscriber's Maximum Packet
+/// Size [MQTT-3.1.2-25] never reaches the client, so it must not set up a Topic
+/// Alias: the next PUBLISH on that topic has to carry the Topic Name again.
+pub struct TopicAliasV5DiscardedPublishTest;
+
+impl TestCase for TopicAliasV5DiscardedPublishTest {
+    fn name(&self) -> &str {
+        "topic_alias_v5_discarded_publish"
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let start = Instant::now();
+        const TOPIC: &[u8] = b"alias/after/discard";
+
+        fn packet(first: u8, mut body: Vec<u8>) -> Vec<u8> {
+            let mut pkt = vec![first];
+            pkt.extend(encode_remaining_length(body.len()));
+            pkt.append(&mut body);
+            pkt
+        }
+
+        let run = || -> anyhow::Result<()> {
+            let mut sub = TcpStream::connect(&ctx.config.broker_addr)?;
+            sub.set_read_timeout(Some(Duration::from_secs(5)))?;
+            // v5 CONNECT, clean start, Topic Alias Maximum = 10, Maximum Packet Size = 128
+            let body = b"\x00\x04MQTT\x05\x02\x00\x3c\x08\x22\x00\x0a\x27\x00\x00\x00\x80\x00\x08v5-al-d1";
+            sub.write_all(&packet(0x10, body.to_vec()))?;
+            let connack = read_full_packet(&mut sub)?;
+            if connack[0] != 0x20 || connack[3] != 0 {
+                return Err(anyhow::anyhow!("CONNECT refused: {connack:02x?}"));
+            }
+
+            // SUBSCRIBE QoS 0
+            let mut body = b"\x00\x01\x00".to_vec();
+            body.extend((TOPIC.len() as u16).to_be_bytes());
+            body.extend(TOPIC);
+            body.push(0x00);
+            sub.write_all(&packet(0x82, body))?;
+            let suback = read_full_packet(&mut sub)?;
+            if suback[0] != 0x90 {
+                return Err(anyhow::anyhow!("expected SUBACK, got {suback:02x?}"));
+            }
+
+            let mut publisher = raw_connect_stream(&ctx.config.broker_addr, "v5-al-dp")?;
+            for payload in [&[b'x'; 300][..], b"small-1", b"small-2"] {
+                let mut body = (TOPIC.len() as u16).to_be_bytes().to_vec();
+                body.extend(TOPIC);
+                body.push(0x00); // no properties
+                body.extend(payload);
+                publisher.write_all(&packet(0x30, body))?;
+            }
+
+            // Everything the subscriber gets is shorter than 128 bytes: one length byte.
+            let expected: [(&[u8], &[u8]); 2] = [(TOPIC, b"small-1"), (b"", b"small-2")];
+            for (topic, payload) in expected {
+                let pkt = read_full_packet(&mut sub)?;
+                let mut head = (topic.len() as u16).to_be_bytes().to_vec();
+                head.extend(topic);
+                // Fixed header (2 bytes), Topic Name, then the property length and the
+                // properties: Topic Alias 1, plus a Message Expiry Interval if configured.
+                let props = 2 + head.len() + 1;
+                if pkt[0] != 0x30
+                    || !pkt[2..].starts_with(&head)
+                    || !pkt[props..].starts_with(b"\x23\x00\x01")
+                    || !pkt.ends_with(payload)
+                {
+                    return Err(anyhow::anyhow!("unexpected PUBLISH: {pkt:02x?}"));
+                }
+            }
+            Ok(())
+        };
+
+        match run() {
+            Ok(()) => TestResult::passed(self.name(), "functional_v5", start.elapsed()),
+            Err(e) => TestResult::failed(self.name(), "functional_v5", start.elapsed(), e.to_string()),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(15)
+    }
+}

@@ -28,6 +28,8 @@ All notable changes to RMQTT are documented in this file.
 
 ### Bug Fixes
 
+- **A Discarded PUBLISH No Longer Leaves a Topic Alias Behind** (issue #614): when a message was larger than an MQTT 5.0 subscriber's Maximum Packet Size, the broker discarded it but kept the outbound Topic Alias it had just assigned. Later messages on that topic went out with an empty Topic Name and an alias the client had never received. The alias is now released with the discarded message. Regression case: `rmqtt-test` `topic_alias_v5_discarded_publish`.
+
 - **Retransmitted QoS 2 PUBLISH no longer blocks its Packet Identifier** (issue #616): a duplicate is now answered with PUBREC 0x00 instead of 0x91, so the publisher completes the exchange with PUBREL and its next message with that identifier is delivered. The duplicate is still not forwarded.
 
 - **Shared Subscriptions Received Retained Messages**: a client that subscribed to `$share/{group}/{filter}` was sent every matching retained message, so each member of the group got its own copy. MQTT 5.0 section 4.8.2 rules that out: retained messages are not sent to a Shared Subscription when it is made. Regression case: `rmqtt-test` (`functional_v5`) `shared_sub_no_retained_v5`.
