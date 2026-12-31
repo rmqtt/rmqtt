@@ -159,6 +159,7 @@ Each crate has its own bilingual README:
 | [Changelog](../CHANGELOG.md) | Release history |
 | [Developer Getting Started](development/getting-started.md) | Dev environment setup, build, workflow |
 | [Testing Guide](development/testing.md) | Test layers, running tests, writing tests |
+| [Session Reload Stress Tool](development/storage-reload-stress.md) | `storage_reload_stress` guide (scenarios, options, report) |
 | [Test Report](testing-report.md) | Interoperability results and benchmark data |
 | [Plugin Development Guide](development/plugin-development.md) | Creating plugins, hook system, lifecycle |
 | [FQA](https://github.com/rmqtt/rmqtt/issues) | Issues and discussions |

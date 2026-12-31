@@ -1,0 +1,14 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-http — issue #558 auth-http fixture (AuthInfo ACL mode)
+##--------------------------------------------------------------------
+## Mock backend on 127.0.0.1:19060 answers /mqtt/auth with
+## `{"result":"allow","acl":[...]}`. `http_acl_req` is intentionally omitted
+## so subscribe decisions come only from the ACL array returned at CONNECT
+## (AuthInfo), the path where restore-time re-authorization must refresh
+## AuthInfo from the persisted conn_info.
+http_timeout = "5s"
+deny_if_error = true
+http_auth_req.url = "http://127.0.0.1:19060/mqtt/auth"
+http_auth_req.method = "post"
+http_auth_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_auth_req.params = { clientid = "%c", username = "%u", password = "%P", protocol = "%r" }

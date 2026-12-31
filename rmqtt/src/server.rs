@@ -194,8 +194,9 @@ impl MqttServer {
     /// # Returns
     /// Result indicating success or failure
     pub async fn run(self) -> Result<()> {
-        // Execute pre-startup hooks
-        self.scx.extends.hook_mgr().before_startup().await;
+        // Execute pre-startup hooks; a `HookResult::StartupAbort` fails the run
+        // before any listener is started.
+        self.scx.extends.hook_mgr().before_startup().await?;
 
         // Start all listeners concurrently
         futures::future::join_all(

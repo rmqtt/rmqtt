@@ -302,7 +302,7 @@ async fn _handshake(
     }
 
     // Kick out the current session, if it exists
-    let (session_present, _has_offline_session, offline_info) =
+    let (mut session_present, _has_offline_session, mut offline_info) =
         match entry.kick(clean_session, clean_session, false).await {
             Err(e) => {
                 return Err((
@@ -329,6 +329,34 @@ async fn _handshake(
                 anyhow!("session takeover across usernames is not allowed"),
                 Some(connect_info.clone()),
             ));
+        }
+    }
+
+    // D4-C (#558): re-check the persisted subscriptions against the AuthInfo of
+    // this CONNECT. A single denied subscription resets the whole old session:
+    // drop its offline/inflight state, remove its old routes and answer
+    // `session_present = 0`.
+    if !clean_session {
+        if let Some(o) = offline_info.as_ref() {
+            if let Some(denied) =
+                crate::acl::first_denied_subscription(auth_info.as_ref(), &o.subscriptions).await
+            {
+                log::warn!(
+                    "{id:?} reconnect AuthInfo rejects restored subscription `{denied}`; resetting old \
+                     session (subscriptions={}, offline_messages={}, inflight_messages={}, \
+                     session_present = 0)",
+                    o.subscriptions.len(),
+                    o.offline_messages.len(),
+                    o.inflight_messages.len()
+                );
+                for (tf, _) in &o.subscriptions {
+                    if let Err(e) = scx.extends.router().await.remove(tf, o.id.clone()).await {
+                        log::warn!("{id:?} reset old session: router.remove `{tf}` error, {e}");
+                    }
+                }
+                offline_info = None;
+                session_present = false;
+            }
         }
     }
 

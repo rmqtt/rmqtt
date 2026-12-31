@@ -1,0 +1,10 @@
+##--------------------------------------------------------------------
+## rmqtt-http-api — issue #558 queue-gauge fixture
+##--------------------------------------------------------------------
+## Read-only metrics endpoint (`/api/v1/metrics/prometheus/1`) so the case
+## can inspect `message_queues.count` after a restored session is dropped.
+## `0s` disables the Prometheus cache: every poll must observe live gauges.
+max_row_limit = 10_000
+http_laddr = "127.0.0.1:6073"
+http_request_log = false
+prometheus_metrics_cache_interval = "0s"

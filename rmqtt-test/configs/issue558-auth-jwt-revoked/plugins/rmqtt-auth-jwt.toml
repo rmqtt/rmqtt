@@ -1,0 +1,13 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-jwt — issue #558 auth-jwt fixture (rotated secret)
+##--------------------------------------------------------------------
+## Same node/sled/MQTT port as `issue558-auth-jwt-granted` (points at the
+## granted fixture's sled directory); only `hmac_secret` is rotated so the
+## old persisted token no longer validates on restore.
+disconnect_if_pub_rejected = true
+disconnect_if_expiry = false
+from = "password"
+encrypt = "hmac-based"
+hmac_secret = "rmqttrotatedsecret"
+hmac_base64 = false
+validate_claims.exp = true

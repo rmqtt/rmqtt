@@ -1,0 +1,18 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-http — issue #558 auth-http fixture (http_acl_req mode)
+##--------------------------------------------------------------------
+## Mock backend on 127.0.0.1:19061:
+##   /mqtt/auth answers `{"result":"allow"}` (no `acl` array);
+##   /mqtt/acl answers `allow` or `deny` from the test state.
+## This exercises auth-http's external ACL endpoint during restore-time
+## re-authorization (the path that already works when AuthInfo is absent).
+http_timeout = "5s"
+deny_if_error = true
+http_auth_req.url = "http://127.0.0.1:19061/mqtt/auth"
+http_auth_req.method = "post"
+http_auth_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_auth_req.params = { clientid = "%c", username = "%u", password = "%P", protocol = "%r" }
+http_acl_req.url = "http://127.0.0.1:19061/mqtt/acl"
+http_acl_req.method = "post"
+http_acl_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_acl_req.params = { access = "%A", username = "%u", clientid = "%c", ipaddr = "%a", topic = "%t" }

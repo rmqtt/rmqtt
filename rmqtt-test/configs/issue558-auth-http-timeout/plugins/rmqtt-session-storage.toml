@@ -1,0 +1,45 @@
+##--------------------------------------------------------------------
+## rmqtt-session-storage
+##--------------------------------------------------------------------
+
+##sled, redis, redis-cluster
+storage.type = "sled"
+
+##sled
+# Test-only override: dedicated timeout fixture store (git-ignored runtime
+# state). `{node}` is replaced with node.id (here: 1).
+storage.sled.path = "rmqtt-test/configs/issue558-auth-http-timeout/.sled/session/{node}"
+storage.sled.cache_capacity = "3G"
+
+## Restore-time re-authorization (issue #558).
+## Every persisted session is re-authenticated and every restored subscription
+## is re-checked against the current ACL. This fixture uses an aggressive
+## timeout (vs. auth-http's 5s http_timeout) so the timeout and
+## consecutive-timeout abort paths can be exercised deterministically.
+reauthorize_on_restore = true
+reauthorize_timeout = "300ms"
+## These cases restore only a handful of sessions, so the sliding-window
+## abort rule is pinned to the legacy serial semantics (3 consecutive
+## timeouts trip a full window). Large restores keep the defaults
+## (window=100, ratio=0.3).
+reauth_abort_window = 3
+reauth_abort_ratio = 1.0
+
+##redis
+storage.redis.url = "redis://127.0.0.1:6379/"
+storage.redis.prefix = "session-{node}"
+
+##redis-cluster
+storage.redis-cluster.urls = ["redis://127.0.0.1:6380/", "redis://127.0.0.1:6381/", "redis://127.0.0.1:6382/"]
+storage.redis-cluster.prefix = "session-{node}"
+
+##─── Backend timeout (circuit breaker) ──────────────────────────────────────
+##All circuit-breaker parameters (failure rate, window, etc.) are inherited
+##from the global `[circuit_breaker]` section in `rmqtt.toml`.
+##Only the backend operation timeout can be overridden here.
+
+##Backend storage operation timeout. If a storage call (Sled/Redis)
+##exceeds this duration it is aborted and counted as a failure by the
+##circuit breaker. Set to "0s" to disable.
+##Default: "15s"
+#backend_timeout = "15s"

@@ -20,5 +20,6 @@ rules = [
     ["allow", { user = "alice" }, "pubsub", ["#"]],
     ["allow", { user = "carol" }, "pubsub", ["secret/shared/#"]],
     ["allow", { user = "bob" }, "pubsub", ["public/#"]],
+    ["allow", { user = "erin" }, "pubsub", ["dev/%c/%u/#"]],
     ["deny", "all", "pubsub", ["#"]]
 ]

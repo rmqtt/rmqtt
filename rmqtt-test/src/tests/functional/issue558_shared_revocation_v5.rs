@@ -9,20 +9,17 @@
 //! and adds the documented remediation as a positive control:
 //!
 //! * `..._revoked_member_splits_shared_load_v5` — a freshly authorized member
-//!   (`carol`) joins the same group after the restart. The group still delivers
-//!   exactly one copy per message, but round-robin hands half of them to `bob`,
-//!   whose grant is gone. ExpectedFail until restore-time re-authorization
-//!   lands (follow-up 1 of #557).
+//!   (`carol`) joins the same group after the restart. Under unified reset the
+//!   revoked restored session is cleared (`session_present = 0`), so `carol`
+//!   gets all four copies and `bob` none.
 //! * `..._revoked_offline_member_banks_shared_messages_v5` — `bob` never
-//!   reconnects. The restored membership alone is enough for the broker to
-//!   *bank* every shared message in his offline queue, and he drains them on
-//!   reconnect without ever sending a SUBSCRIBE under the new rules. ExpectedFail
-//!   for the same reason.
+//!   reconnects. The revoked restored subscription must not enter the router,
+//!   so nothing is banked in his offline queue (`session_present = 0`,
+//!   bob = 0/4).
 //! * `..._clean_start_reconnect_drops_stale_shared_member_v5` — the documented
 //!   remediation (`clean_start = 1`, i.e. the `DELETE /api/v1/clients/{id}`
 //!   effect): the stale session is discarded, `carol` gets all four copies and
-//!   `bob` none. Green today and must stay green; that is what makes the two
-//!   ExpectedFail cases readable as a defect instead of a broken fixture.
+//!   `bob` none. Kept as a positive control for the explicit-discard path.
 //!
 //! Fixtures: the same pair as phase 2 — `configs/issue558-restore-granted`
 //! (MQTT 1913) and `configs/issue558-restore-revoked` (also 1913, same sled
@@ -43,7 +40,7 @@ use bytestring::ByteString;
 use rmqtt_codec::v5::SubscribeAckReason;
 
 use crate::framework::context::TestContext;
-use crate::framework::testcase::{Expectation, TestCase, TestResult};
+use crate::framework::testcase::{TestCase, TestResult};
 use crate::mqtt::common::QoS;
 use crate::mqtt::v5::MqttV5Client;
 
@@ -203,10 +200,6 @@ impl TestCase for Issue558RevokedMemberSplitsSharedLoadV5Test {
         Some(BROKER_ADDR)
     }
 
-    fn expectation(&self) -> Expectation {
-        Expectation::ExpectedFail
-    }
-
     fn execute(&self, ctx: &mut TestContext) -> TestResult {
         let start = Instant::now();
         if !ctx.has_broker() {
@@ -224,7 +217,7 @@ impl TestCase for Issue558RevokedMemberSplitsSharedLoadV5Test {
             let (bob_id, inner, shared, topic) = persist_shared_subscription(ctx, timeout).await?;
             switch_to_revoked(ctx).await?;
 
-            // Bob comes back with session_present = 1 and no SUBSCRIBE at all.
+            // Bob's restored subscription is revoked: the session must be reset.
             let mut bob = connect_persistent(BROKER_ADDR, &bob_id, "bob", timeout).await?;
             let session_present = bob.connack().session_present;
 
@@ -278,10 +271,11 @@ impl TestCase for Issue558RevokedMemberSplitsSharedLoadV5Test {
                      fix the harness/fixture before reading the assertion below"
                 );
             }
-            if !session_present {
+            if session_present {
                 bail!(
-                    "phase 3: session_present = 0 for bob, so the restored subscription under test \
-                     was never in the group (sled flush or session expiry ?)"
+                    "EXPECTED UNIFIED RESET NOT MET: session_present = 1 for bob after restore; \
+                     a revoked restored subscription must clear the whole session \
+                     (bob={bob_count}, carol={carol_count})"
                 );
             }
             if carol_ack != SubscribeAckReason::GrantedQos1 {
@@ -297,10 +291,15 @@ impl TestCase for Issue558RevokedMemberSplitsSharedLoadV5Test {
 
             if bob_count > 0 {
                 bail!(
-                    "REPRODUCED issue #558: a member whose grant was removed before the restart \
-                     took {bob_count}/{MSG_COUNT} of the group's single-copy work stream \
-                     (carol, who is entitled to it, got only {carol_count}/{MSG_COUNT}); its \
-                     restored subscription was registered without an ACL check"
+                    "EXPECTED UNIFIED RESET NOT MET: a member whose grant was removed before the \
+                     restart took {bob_count}/{MSG_COUNT} of the group's single-copy work stream \
+                     (carol got {carol_count}/{MSG_COUNT})"
+                );
+            }
+            if carol_count != MSG_COUNT {
+                bail!(
+                    "the entitled member got {carol_count}/{MSG_COUNT} although bob's stale \
+                     membership must have been cleared (bob={bob_count})"
                 );
             }
             Ok(())
@@ -333,10 +332,6 @@ impl TestCase for Issue558RevokedOfflineMemberBanksSharedMessagesV5Test {
 
     fn broker_addr(&self) -> Option<&'static str> {
         Some(BROKER_ADDR)
-    }
-
-    fn expectation(&self) -> Expectation {
-        Expectation::ExpectedFail
     }
 
     fn execute(&self, ctx: &mut TestContext) -> TestResult {
@@ -394,18 +389,17 @@ impl TestCase for Issue558RevokedOfflineMemberBanksSharedMessagesV5Test {
                  alice(plain)={alice_count}, bob(offline restored)={bob_count}"
             );
 
-            if !session_present {
+            if session_present {
                 bail!(
-                    "phase 3: session_present = 0 for bob, so no restored subscription was \
-                     pending (sled flush or session expiry ?)"
+                    "EXPECTED UNIFIED RESET NOT MET: session_present = 1 for bob after restore; \
+                     his revoked shared subscription must clear the whole session"
                 );
             }
             if bob_count > 0 {
                 bail!(
-                    "REPRODUCED issue #558: bob was offline for the whole publish phase and his \
-                     grant had been removed, yet the broker banked {bob_count}/{MSG_COUNT} shared \
-                     messages for him and replayed them on resume - without a single SUBSCRIBE \
-                     being checked against the new rules"
+                    "EXPECTED UNIFIED RESET NOT MET: bob was offline for the whole publish phase \
+                     and his grant had been removed, yet the broker banked {bob_count}/{MSG_COUNT} \
+                     shared messages for him and replayed them on resume"
                 );
             }
             Ok(())

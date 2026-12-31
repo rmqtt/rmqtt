@@ -184,6 +184,21 @@ configs/
   issue558-restore-revoked/  # phase 2: same sled store, same listener, bob revoked (1913);
                              # phase 3 reuses the pair to price the stale membership
                              # (split load, offline banking) plus a clean_start control
+  issue558-restore-disabled/ # same revoked rules but `reauthorize_on_restore = false`
+                             # (1913 / 5416): escape hatch restores the legacy leak
+  issue558-auth-http/        # auth_info=None: auth-http auth-response ACL (AuthInfo)
+                             # + auth-only control; mock 19060 (1943 / 5453)
+  issue558-auth-http-acl/    # auth-http http_acl_req external ACL mode (1944 / 5454,
+                             # mock 19061)
+  issue558-auth-http-timeout/ # auth-http + http_acl_req with
+                             # `reauthorize_timeout = "300ms"` (1947 / 5458,
+                             # mock 19062): timeout + 3-timeout startup abort
+  issue558-auth-jwt-granted/ # auth-jwt claim ACL (1945 / 5455); same sled as revoked
+  issue558-auth-jwt-revoked/ # rotated hmac_secret twin (1945 / 5456): old token invalid
+  issue558-no-acl/           # no ACL/auth handlers, anonymous allow (1946 / 5457)
+  issue558-queue-gauge/      # auth-http ACL + http-api (1948 / 5459 / mock 19063,
+                             # HTTP API 6073): a restored session dropped by ACL
+                             # releases its loaded offline messages' gauge
   issue-acl-placeholder/     # 2026-12-04 security report: the reporter's `dev/%c/#`
                              # rule set verbatim, two named accounts, no anonymous
                              # access (1914 MQTT / 5415 gRPC)
@@ -281,7 +296,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (198 cases) — MQTT 3.1.1
+### `functional_v311` (200 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -312,7 +327,7 @@ and boundary scenarios:
 | Issue #571 ACL matcher follow-ups (self-managed brokers, 1961–1963 / 5461–5463) | `issue571_user_eq_all_is_literal_v311` — bare `"all"` is `User::All`, while `{ user = { eq = "all" } }` matches only the literal username `all`; `issue571_deny_ignores_password_superuser_v311` — a `deny` rule silently ignores `password` / `superuser` (current behaviour pinned); `issue571_empty_eq_matches_empty_username_v311` — empty `eq` matches only a zero-length username |
 | Issue #579 (`issue579-acl-placeholder` / `issue579-acl-race`) | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` — the first SUBSCRIBE/PUBLISH right after CONNACK must not race placeholder expansion (pipelined raw TCP and immediate client, no settle); `issue579_disconnect_before_expansion_no_leak_v311` — abortive close during handshake must leave no placeholder tree entries; `issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` — no stale `%u` tree entry or over-grant across a same-ClientId takeover; `issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` — stateless wildcard placeholder matching preserves `+` vs `#`, root `$` isolation and parent-topic semantics; `issue579_settled_control_v311` positive control |
 
-### `functional_v5` (173 cases) — MQTT 5.0
+### `functional_v5` (217 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -354,7 +369,8 @@ and boundary scenarios:
 | Message storage (the `plugin-msg-store` config) | `plugin_msg_store_replays_to_later_subscriber` — a message published while **nobody** was subscribed is replayed when a client subscribes afterwards (`storage.type = "ram"`, no retainer in the fixture), and the replayed copy carries `message_expiry_interval <= 60`; `plugin_msg_store_drops_expired_message` — a message with `Message Expiry Interval = 1s` is gone after 2.5s, followed by a positive-control publish that proves the subscription was live all along |
 | Listener quotas and `$limit`/`$exclusive` (the `plugin-limits` config) | `plugin_limit_max_subscriptions` — the 3rd filter of one session is refused in the SUBACK and never matches, while a granted filter still delivers; `plugin_limit_max_topic_levels` — a 4-level filter is refused, a 3-level one granted; `plugin_limit_max_qos_allowed` — a QoS 2 request is granted as **QoS 1** (SUBACK 0x01) and delivered at QoS 1; `plugin_limit_subscription_forms` — `$limit/1/lk/x` and `$exclusive/lk/y` each admit exactly one subscriber (the second is refused) and both prefixes are stripped, so the plain topic is what gets published. Refusals are asserted as "not granted" plus "no routing effect", because `Session::subscribes_v5` currently collapses every per-filter error to `UnspecifiedError` (0x80) rather than `QuotaExceeded` (0x97) |
 | ACL revocation vs shared-group membership (the `issue558-acl-granted` / `issue558-acl-revoked` configs, issue #558) | `issue558_shared_member_does_not_starve_plain_subscriber_v5` — Alice holds the plain filter and Bob+Carol the `$share/g/...` form of the same inner filter; 4 publishes arrive as `alice=4, bob+carol=4` (exactly one copy per message, both members used), so a shared member cannot consume a plain subscriber's copy; `issue558_shared_subscribe_reason_code_v5` — after the revocation Bob's shared **and** plain filters both fail with **0x80** (`UnspecifiedError`, the single `rmqtt-acl` failure code — 135 only comes from the core `AuthInfo` rules), while `public/#` and Alice's shared filter stay granted; `issue558_acl_reload_refused_v5` — `PUT /api/v1/plugins/1/rmqtt-acl/config/reload` answers **503** (plugin registered immutable) and does not swap the rule set; `issue558_acl_sees_stripped_filter_v5` — a grant written only as `$share/g/...` authorizes nothing, because the hook is handed the stripped inner filter |
-| Restore-time re-authorization (the `issue558-restore-granted` / `issue558-restore-revoked` configs, issue #558, 🐞 expected-fail) | `issue558_restored_shared_member_survives_revocation_v5` — bob subscribes `$share/g/...` while the grant is in place (`clean_start = 0`, SEI 3600), the broker is then restarted onto the **revoked** rule set on the same sled directory and the same listener address; bob reconnects with `session_present = 1`, his fresh SUBSCRIBE is refused with 0x80, and he still receives **4/4** shared messages. The subscription comes back from `rebuild_offline_sessions`, which calls `router.add` without an ACL check, and a client that reconnects with a present session never re-subscribes. Alice keeps getting her own 4 plain copies, so the loss is the group's work item, not her delivery; `issue558_revoked_member_splits_shared_load_v5` — the same restart, but `carol` (entitled to the inner filter under the new rules) joins the group afterwards, so the leak is measured as lost work instead of a bare recv: 4 publishes arrive as `alice=4, carol=2, bob=2`, i.e. half of the single-copy stream goes to a client whose grant is gone; `issue558_revoked_offline_member_banks_shared_messages_v5` — bob never reconnects, yet the restored membership alone makes the broker bank **4/4** shared messages in his offline queue and replay them on resume, without a single SUBSCRIBE being checked against the new rules; `issue558_clean_start_reconnect_drops_stale_shared_member_v5` — positive control (not expected-fail): `clean_start = 1` (the `DELETE /api/v1/clients/{id}` effect) discards the stale session, bob's fresh SUBSCRIBE is refused with 0x80, and carol takes all 4 copies |
+| Restore-time re-authorization (the `issue558-restore-granted` / `issue558-restore-revoked` configs, issue #558) | Unified reset: on restart a persisted session is re-authenticated from `conn_info` (`client_authenticate`), then every restored subscription is re-checked by the consumer-side `client_subscribe_check_acl` before `offline_restart`; **any auth failure/expiry/timeout or rejected/timed-out subscription clears the whole offline session** (no subscriptions/queue restored, `session_present = 0`, fresh SUBSCRIBE refused 0x80 / 0x87). Covered: shared/plain restored sessions, shared-load splitting, offline banking, mixed sessions (old secret+public queues are not replayed, 0/8; re-subscribing `public/#` works), placeholder (`dev/%c/%u/#`) authorized control and revoked reset, authorized restored member control, `clean_start = 1` control, the `reauthorize_on_restore = false` escape hatch, restore auth timeout / subscription ACL timeout, the 2-timeout boundary (no abort), 3 consecutive consumer subscription-ACL timeouts and producer auth timeouts aborting broker startup (failed sessions cleared). Also pins the restore-drop gauge (fixture `issue558-queue-gauge`): when a restored session is dropped by the ACL check, the offline messages already loaded into its deliver queue are released (`Queue::drop` -> `on_pop_fn`): the surviving sibling queue reads `message_queues.count = 4` (not 8), then drains to 0 on resume. Issue #558 owns **40** v5 cases: 3 acl-granted + 1 acl-revoked + 16 restore-granted + 5 auth-http-timeout + 14 auth-plugin cases across auth-http/auth-http-acl/auth-jwt-granted/no-acl + 1 queue-gauge |
+| Restore-time re-authentication with auth plugins (issue #558, `rmqtt-acl` disabled; fixtures `issue558-auth-http` (6), `issue558-auth-http-acl` (2), `issue558-auth-jwt-granted` (5), `issue558-no-acl` (1)) | auth-http AuthInfo (`acl` array) revoked, `http_acl_req` deny, auth-only (no ACL data → keep 4/4), auth response `acl` priority over `http_acl_req` (keep 4/4), stored credential revoked at restore, `AuthInfo` `expire_at` expired at restore, mixed restored subscriptions (whole session reset, old queues 0/8, re-subscribe `public/#` works), auth-jwt claim ACL with rotated `hmac_secret`, authorized control, expired JWT `exp` beyond the 60s leeway (slow e2e), no-ACL/auth handler control, and D4-C resume checks: reconnect with a reduced same-key JWT resets the old session, JWT mixed resume (old queues dropped, re-subscribe `public/#` works), auth-http resume with narrowed ACL resets the old session. |
 
 > **Expected-fail cases (🐞)**: they execute fully but assert behaviors the
 > broker does not implement yet (registered conformance gaps). A failure is
@@ -363,8 +379,8 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 173 cases: the default-config group runs 143 of them and
-> the other 30 need a different broker config, so they are split into sixteen
+> `functional_v5` totals 217 cases: the default-config group runs 155 of them and
+> the other 62 need a different broker config, so they are split into twenty-two
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
@@ -372,7 +388,13 @@ and boundary scenarios:
 > `functional_v5@plugin-msg-store` (2), `functional_v5@plugin-limits` (4),
 > `functional_v5@issue558-acl-granted` (3),
 > `functional_v5@issue558-acl-revoked` (1),
-> `functional_v5@issue558-restore-granted` (4),
+> `functional_v5@issue558-restore-granted` (16),
+> `functional_v5@issue558-auth-http` (6),
+> `functional_v5@issue558-auth-http-acl` (2),
+> `functional_v5@issue558-auth-jwt-granted` (5),
+> `functional_v5@issue558-auth-http-timeout` (5),
+> `functional_v5@issue558-no-acl` (1),
+> `functional_v5@issue558-queue-gauge` (1),
 > `functional_v5@issue-acl-placeholder` (1),
 > `functional_v5@issue-acl-placeholder-user` (1),
 > `functional_v5@issue-session-takeover` (3) (the security-report
@@ -381,7 +403,14 @@ and boundary scenarios:
 > `functional_v5@issue579-acl-race` (2, the issue #579 placeholder
 > first-packet race/leak cases).
 > A full `--suites functional_v5` run reports
-> `Total: 173 | Passed: 164 | Failed: 0 | Skipped: 1 | ExpectedFail: 6 | Info: 2`
+> `Total: 207 | Passed: 195 | Failed: 6 | Skipped: 1 | ExpectedFail: 3 | Info: 2`
+> (all issue #558 cases with `rmqtt-acl` / `http_acl_req` pass; the six `ExpectedFail`
+> reproductions flipped to `UNEXPECTED-PASS` after restore-time re-authorization
+> landed; the 6 `Failed` are the auth_info=None gaps — auth-http AuthInfo,
+> auth-jwt rotated secret, auth-http credential revoked at restore, auth-http
+> expired AuthInfo, auth-http mixed-subscription partial revocation — and the
+> auth-jwt reconnect reduced-token resume gap, red until restore-time
+> re-authentication / resume-time re-check land)
 > — all four issue #585 cases pass after the fix; the issue #586 case
 > (`issue586_takeover_old_sei0_delayed_will_published_control_v5`) is a positive
 > control — an old SEI=0 session ends on takeover, so its delayed Will is

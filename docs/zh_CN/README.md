@@ -158,6 +158,7 @@
 | [更新日志](../CHANGELOG.md) | 版本历史 |
 | [开发入门](development/getting-started.md) | 环境搭建、构建、工作流 |
 | [测试指南](development/testing.md) | 测试层次、运行测试、编写测试 |
+| [会话重载压测工具](development/storage-reload-stress.md) | `storage_reload_stress` 使用说明（场景、参数、报告） |
 | [测试报告](testing-report.md) | 互操作性测试结果和基准数据 |
 | [插件开发指南](development/plugin-development.md) | 创建插件、钩子系统、生命周期 |
 | [问題与讨论](https://github.com/rmqtt/rmqtt/issues) | Issues 和讨论 |

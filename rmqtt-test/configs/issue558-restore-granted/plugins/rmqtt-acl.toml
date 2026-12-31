@@ -13,5 +13,7 @@ rules = [
     ["allow", "all", "connect"],
     ["allow", { user = "alice" }, "pubsub", ["#"]],
     ["allow", { user = "bob" }, "pubsub", ["public/#", "secret/shared/#"]],
+    ["allow", { user = "erin" }, "pubsub", ["dev/%c/%u/#"]],
+    ["allow", { user = "frank" }, "pubsub", ["dev/%c/%u/#"]],
     ["deny", "all", "pubsub", ["#"]]
 ]

@@ -1,0 +1,14 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-jwt — issue #558 auth-jwt fixture (granted secret)
+##--------------------------------------------------------------------
+## Clients authenticate with a JWT in the password field (HS256). The ACL
+## rules come from the token's `acl` claim -> AuthInfo -> core `rmqtt/src/acl.rs`.
+## `issue558-auth-jwt-revoked` keeps the same node/sled/MQTT port but rotates
+## `hmac_secret`, invalidating an old persisted token.
+disconnect_if_pub_rejected = true
+disconnect_if_expiry = false
+from = "password"
+encrypt = "hmac-based"
+hmac_secret = "rmqttsecret"
+hmac_base64 = false
+validate_claims.exp = true

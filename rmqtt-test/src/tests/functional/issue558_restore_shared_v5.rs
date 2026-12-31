@@ -28,19 +28,17 @@
 //!    node id, same listener address, **same sled directory** - where bob holds
 //!    only `public/#`. (The address has to match: the rebuild drops every
 //!    persisted session whose `local_addr` has no listener config.)
-//! 3. bob reconnects with `clean_start = 0`: `session_present = 1`, no
-//!    SUBSCRIBE. His fresh SUBSCRIBE on the same filter *is* refused (0x80),
-//!    which proves the new rule set is live and that the delivery below is not
-//!    a stale-config artefact.
+//! 3. bob reconnects with `clean_start = 0`. His restored shared
+//!    subscription is revoked under the new rules, so restore-time
+//!    re-authorization must reset the **whole** offline session: the reconnect
+//!    answers `session_present = 0`, and a fresh SUBSCRIBE on the same filter
+//!    is refused (0x80) - proving the new rule set is live.
 //! 4. alice (allowed `#`) publishes 4 messages on the plain filter. She gets
 //!    her own 4 copies; bob must get none.
 //!
-//! The last assertion is the expected-fail: until restore-time re-authorization
-//! lands (follow-up 1 of #557) bob receives all 4. The case declares
-//! `Expectation::ExpectedFail`, so the reproduction shows up as EXPECTED-FAIL
-//! with its diagnostics in the log rather than as a suite failure, and turns
-//! into UNEXPECTED-PASS the moment the fix is in - at which point this comment
-//! and the expectation should be dropped.
+//! Unified reset semantics (#558): any rejected restored subscription clears
+//! the entire offline session (subscriptions, offline queue, inflight), so
+//! `session_present = false` and bob receives 0/4.
 
 use std::time::{Duration, Instant};
 
@@ -50,7 +48,7 @@ use bytestring::ByteString;
 use rmqtt_codec::v5::SubscribeAckReason;
 
 use crate::framework::context::TestContext;
-use crate::framework::testcase::{Expectation, TestCase, TestResult};
+use crate::framework::testcase::{TestCase, TestResult};
 use crate::mqtt::common::QoS;
 use crate::mqtt::v5::MqttV5Client;
 
@@ -148,10 +146,6 @@ impl TestCase for Issue558RestoredSharedMemberSurvivesRevocationV5Test {
 
     fn broker_addr(&self) -> Option<&'static str> {
         Some(BROKER_ADDR)
-    }
-
-    fn expectation(&self) -> Expectation {
-        Expectation::ExpectedFail
     }
 
     fn execute(&self, ctx: &mut TestContext) -> TestResult {
@@ -259,18 +253,18 @@ impl TestCase for Issue558RestoredSharedMemberSurvivesRevocationV5Test {
                      (bob={bob_count}); fix the harness/fixture before reading the assertion below"
                 );
             }
-            if !session_present {
+            if session_present {
                 bail!(
-                    "phase 3: session_present = 0 - the session was not restored, so the \
-                     restore path under test never ran (sled flush or session expiry ?)"
+                    "EXPECTED UNIFIED RESET NOT MET: session_present = 1 after restore; a \
+                     revoked restored subscription must clear the whole offline session \
+                     (session_present = 0), bob_count={bob_count}"
                 );
             }
             if bob_count > 0 {
                 bail!(
-                    "REPRODUCED issue #558: a client whose grant was removed before the restart \
-                     still received {bob_count}/{MSG_COUNT} shared messages \
-                     (its restored subscription was registered without an ACL check, and it \
-                     re-subscribed with session_present = 1); alice got {alice_count}/{MSG_COUNT}"
+                    "EXPECTED UNIFIED RESET NOT MET: a client whose grant was removed before the \
+                     restart still received {bob_count}/{MSG_COUNT} shared messages \
+                     (alice got {alice_count}/{MSG_COUNT})"
                 );
             }
             Ok(())

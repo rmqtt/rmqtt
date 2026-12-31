@@ -30,11 +30,68 @@ pub struct PluginConfig {
     /// Set to `"0s"` to disable. Default: `"15s"`.
     #[serde(default = "PluginConfig::backend_timeout_default", deserialize_with = "deserialize_duration")]
     pub backend_timeout: Duration,
+
+    /// Re-authorize persisted subscriptions against the current ACL rules when
+    /// offline sessions are rebuilt at startup. Denied subscriptions are pruned
+    /// before they are registered in the router. Default: `true`.
+    #[serde(default = "PluginConfig::reauthorize_on_restore_default")]
+    pub reauthorize_on_restore: bool,
+
+    /// Per-subscription timeout for restore-time re-authorization.
+    /// A timed-out check fails open (the subscription is kept).
+    /// Set to `"0s"` to disable the timeout. Default: `"5s"`.
+    #[serde(
+        default = "PluginConfig::reauthorize_timeout_default",
+        deserialize_with = "deserialize_duration"
+    )]
+    pub reauthorize_timeout: Duration,
+
+    /// Parallelism for restore-time re-authorization: worker count of the
+    /// dedicated queues backing the per-session `client_authenticate` (Stage A)
+    /// and per-subscription `client_subscribe_check_acl` (Stage B) checks.
+    /// Default: CPU core count × 2. Set to `1` to restore the serial behavior.
+    #[serde(default = "PluginConfig::reauthorize_concurrency_default")]
+    pub reauthorize_concurrency: usize,
+
+    /// Sliding-window size for the restore-time re-authentication abort rule:
+    /// when the timeout ratio over the last `reauth_abort_window` completed
+    /// outcomes reaches `reauth_abort_ratio`, broker startup is aborted.
+    /// Default: `100`.
+    #[serde(default = "PluginConfig::reauth_abort_window_default")]
+    pub reauth_abort_window: usize,
+
+    /// Timeout ratio threshold (0.0..=1.0) of the sliding-window abort rule
+    /// described in `reauth_abort_window`. Default: `0.3`.
+    #[serde(default = "PluginConfig::reauth_abort_ratio_default")]
+    pub reauth_abort_ratio: f32,
 }
 
 impl PluginConfig {
     fn backend_timeout_default() -> Duration {
         Duration::from_secs(15)
+    }
+
+    fn reauthorize_on_restore_default() -> bool {
+        true
+    }
+
+    fn reauthorize_timeout_default() -> Duration {
+        Duration::from_secs(5)
+    }
+
+    fn reauthorize_concurrency_default() -> usize {
+        // CPU cores × 2: the 100k stress comparison showed c40 (CPU×2) captures
+        // the bulk of the HTTP-backend gain (R3 producer -33%, R6 -35% vs CPU×1)
+        // while c100 adds little beyond it.
+        std::thread::available_parallelism().map(|n| n.get().saturating_mul(2)).unwrap_or(8)
+    }
+
+    fn reauth_abort_window_default() -> usize {
+        100
+    }
+
+    fn reauth_abort_ratio_default() -> f32 {
+        0.3
     }
 
     /// Serializes the configuration to a JSON value.

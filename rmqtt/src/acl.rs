@@ -42,7 +42,7 @@ use crate::codec::types::Publish;
 use crate::codec::v5::SubscribeAckReason;
 use crate::hook::{HookResult, ReturnType};
 use crate::net::{Error, Result};
-use crate::types::{ConnectInfo, PublishAclResult, QoS, Subscribe, SubscribeAclResult};
+use crate::types::{ConnectInfo, PublishAclResult, QoS, Subscribe, SubscribeAclResult, Subscriptions};
 use crate::utils::timestamp;
 
 /// Placeholder variables for dynamic topic composition
@@ -156,6 +156,32 @@ impl AuthInfo {
         }
         None
     }
+}
+
+/// D4-C (#558): re-check the persisted subscriptions of an offline session
+/// against the `AuthInfo` produced by the current CONNECT.
+///
+/// Returns the first rejected topic filter, or `None` when every subscription
+/// is allowed/undecided (`AuthInfo::subscribe_acl` → `None`), the session has
+/// no subscriptions, or `auth_info` is absent (outside this scope). A single
+/// denial means the resumed session must be reset as a whole.
+pub async fn first_denied_subscription(
+    auth_info: Option<&AuthInfo>,
+    subscriptions: &Subscriptions,
+) -> Option<String> {
+    let auth_info = auth_info?;
+    if auth_info.is_expired() {
+        return Some("<expired auth_info>".to_owned());
+    }
+    for (tf, opts) in subscriptions {
+        let sub = Subscribe { topic_filter: tf.clone(), opts: opts.clone() };
+        if let Some((_, Some(HookResult::SubscribeAclResult(result)))) = auth_info.subscribe_acl(&sub).await {
+            if result.failure() {
+                return Some(tf.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Defines an access control rule for MQTT operations
@@ -669,5 +695,50 @@ mod tests {
         .unwrap();
         let subscribe = Subscribe { topic_filter: "a/b".into(), opts: SubscriptionOptions::default() };
         assert!(!rule.subscribe_hit(&subscribe).await);
+    }
+
+    #[tokio::test]
+    async fn first_denied_subscription_checks_auth_info_rules() {
+        let ci = connect_info("resume-acl-test", None);
+        let mk = |permission, topic: &str| Rule {
+            permission,
+            action: Action::All,
+            qos: None,
+            retain: None,
+            topic: Topic::try_from((topic, &ci)).unwrap(),
+        };
+        let allowed = vec![("secret/#".into(), SubscriptionOptions::default())];
+        let mixed = vec![
+            ("secret/a".into(), SubscriptionOptions::default()),
+            ("public/a".into(), SubscriptionOptions::default()),
+        ];
+
+        // No auth_info -> outside this check's scope (never a denial).
+        assert_eq!(first_denied_subscription(None, &mixed).await, None);
+
+        // Allow rule hits; undecided (None) is not a denial.
+        let allow_only =
+            AuthInfo { superuser: false, expire_at: None, rules: vec![mk(Permission::Allow, "secret/#")] };
+        assert_eq!(first_denied_subscription(Some(&allow_only), &allowed).await, None);
+        assert_eq!(first_denied_subscription(Some(&allow_only), &mixed).await, None);
+
+        // Explicit deny on public/# -> reported.
+        let with_deny = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![mk(Permission::Allow, "secret/#"), mk(Permission::Deny, "#")],
+        };
+        assert_eq!(first_denied_subscription(Some(&with_deny), &mixed).await.as_deref(), Some("public/a"));
+
+        // Expired auth_info resets as well.
+        let expired = AuthInfo {
+            superuser: false,
+            expire_at: Some(Duration::from_secs(0)),
+            rules: vec![mk(Permission::Allow, "secret/#")],
+        };
+        assert_eq!(
+            first_denied_subscription(Some(&expired), &allowed).await.as_deref(),
+            Some("<expired auth_info>")
+        );
     }
 }

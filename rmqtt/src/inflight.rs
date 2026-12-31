@@ -148,6 +148,20 @@ pub struct OutInflight {
     on_pop_fn: Option<Arc<dyn OnEventFn>>,
 }
 
+impl Drop for OutInflight {
+    fn drop(&mut self) {
+        // Reclaim the gauge for entries that were never popped/removed (e.g.
+        // when a restored session is dropped because restore-time ACL
+        // re-authorization rejected it). Mirrors the `on_pop` calls made by
+        // `pop_front` / `remove` / overwrite in `push_back`.
+        if let Some(f) = self.on_pop_fn.as_ref() {
+            for _ in 0..self.queues.len() {
+                f();
+            }
+        }
+    }
+}
+
 impl OutInflight {
     /// Create a new outbound inflight tracker.
     ///
@@ -478,8 +492,10 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use bytestring::ByteString;
+    use std::sync::atomic::AtomicUsize;
 
     use crate::types::{CodecPublish, Id};
+    use crate::utils::Counter;
 
     fn make_publish(topic: &str, packet_id: u16) -> Publish {
         Publish {
@@ -577,5 +593,126 @@ mod tests {
             inflight.get(pid.get()).is_none(),
             "M1's QoS 2 state is gone: no resend, no ack hook, message effectively lost"
         );
+    }
+
+    /// Build an `OutInflight` wired like `Session::new`: `on_push` increments
+    /// the gauge, `on_pop` decrements it (the `stats.out_inflights` pattern).
+    fn gauge_inflight(cap: usize, retry_interval: TimestampMillis, gauge: &Arc<Counter>) -> OutInflight {
+        let g1 = gauge.clone();
+        let g2 = gauge.clone();
+        OutInflight::new(cap, retry_interval, 0).on_push(move || g1.inc()).on_pop(move || g2.dec())
+    }
+
+    #[test]
+    fn out_inflight_drop_reclaims_gauge() {
+        let gauge = Arc::new(Counter::new());
+        {
+            let mut inflight = gauge_inflight(100, 0, &gauge);
+            assert!(inflight.push_back(make_msg("drop/a", 1, MomentStatus::UnAck)).is_none());
+            assert!(inflight.push_back(make_msg("drop/b", 2, MomentStatus::UnAck)).is_none());
+            assert_eq!(gauge.count(), 2);
+        }
+        assert_eq!(gauge.count(), 0, "Drop must reclaim the gauge for still-tracked inflight messages");
+        assert_eq!(gauge.max(), 2);
+
+        // Empty queue: Drop must not emit extra on_pop calls.
+        let popped = Arc::new(AtomicUsize::new(0));
+        {
+            let p = popped.clone();
+            let inflight = OutInflight::new(100, 0, 0).on_pop(move || {
+                p.fetch_add(1, Ordering::SeqCst);
+            });
+            drop(inflight);
+        }
+        assert_eq!(popped.load(Ordering::SeqCst), 0);
+
+        // No on_pop handler registered: dropping tracked entries must not panic.
+        let mut inflight = OutInflight::new(100, 0, 0);
+        assert!(inflight.push_back(make_msg("drop/c", 3, MomentStatus::UnAck)).is_none());
+        drop(inflight);
+    }
+
+    #[test]
+    fn out_inflight_pop_remove_gauge_balanced() {
+        let gauge = Arc::new(Counter::new());
+        let mut inflight = gauge_inflight(100, 0, &gauge);
+        for (i, topic) in ["pop/1", "pop/2", "pop/3"].into_iter().enumerate() {
+            assert!(inflight.push_back(make_msg(topic, (i + 1) as u16, MomentStatus::UnAck)).is_none());
+        }
+        assert_eq!(gauge.count(), 3);
+
+        let popped = inflight.pop_front().expect("pop_front returns the oldest entry");
+        assert_eq!(popped.publish.inner.topic, ByteString::from_static("pop/1"));
+        assert_eq!(gauge.count(), 2);
+
+        let removed = inflight.remove(&2).expect("remove returns the tracked entry");
+        assert_eq!(removed.publish.inner.topic, ByteString::from_static("pop/2"));
+        assert_eq!(gauge.count(), 1);
+
+        let drained = inflight.to_inflight_messages();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].publish.inner.topic, ByteString::from_static("pop/3"));
+        assert_eq!(gauge.count(), 0);
+        assert!(inflight.is_empty());
+    }
+
+    #[test]
+    fn out_inflight_overwrite_keeps_gauge_balanced() {
+        let gauge = Arc::new(Counter::new());
+        let mut inflight = gauge_inflight(100, 0, &gauge);
+        assert!(inflight.push_back(make_msg("overwrite/a", 1, MomentStatus::UnAck)).is_none());
+        assert_eq!(gauge.count(), 1);
+
+        let old = inflight.push_back(make_msg("overwrite/b", 1, MomentStatus::UnComplete));
+        assert_eq!(old.map(|id| id.get()), Some(1), "overwrite reports the replaced packet id");
+        assert_eq!(gauge.count(), 1, "overwrite must emit one on_push and one on_pop");
+        assert_eq!(inflight.len(), 1);
+
+        drop(inflight);
+        assert_eq!(gauge.count(), 0);
+    }
+
+    #[test]
+    fn out_inflight_remove_if_status_only_pops_on_match() {
+        let gauge = Arc::new(Counter::new());
+        let mut inflight = gauge_inflight(100, 0, &gauge);
+        assert!(inflight.push_back(make_msg("status/a", 1, MomentStatus::UnAck)).is_none());
+        assert_eq!(gauge.count(), 1);
+
+        assert!(
+            inflight.remove_if_status(&1u16, MomentStatus::UnComplete).is_none(),
+            "status mismatch must be a no-op"
+        );
+        assert_eq!(gauge.count(), 1, "mismatch must not fire on_pop");
+        assert_eq!(inflight.len(), 1);
+
+        let removed =
+            inflight.remove_if_status(&1u16, MomentStatus::UnAck).expect("matching status removes the entry");
+        assert_eq!(removed.publish.inner.topic, ByteString::from_static("status/a"));
+        assert_eq!(gauge.count(), 0);
+        assert!(inflight.is_empty());
+    }
+
+    #[test]
+    fn out_inflight_pop_front_timeout_gauge() {
+        // Long retry interval: entry not yet expired -> None, no callback.
+        let gauge = Arc::new(Counter::new());
+        let mut fresh = gauge_inflight(100, 60_000, &gauge);
+        assert!(fresh.push_back(make_msg("timeout/fresh", 1, MomentStatus::UnAck)).is_none());
+        assert_eq!(gauge.count(), 1);
+        assert!(fresh.pop_front_timeout().is_none(), "entry has not reached the retry interval");
+        assert_eq!(gauge.count(), 1, "unexpired pop_front_timeout must not fire on_pop");
+        drop(fresh);
+        assert_eq!(gauge.count(), 0);
+
+        // Short retry interval: after expiry, pop_front_timeout pops and releases the gauge.
+        let gauge = Arc::new(Counter::new());
+        let mut expired = gauge_inflight(100, 1, &gauge);
+        assert!(expired.push_back(make_msg("timeout/expired", 2, MomentStatus::UnAck)).is_none());
+        assert_eq!(gauge.count(), 1);
+        std::thread::sleep(Duration::from_millis(10));
+        let popped = expired.pop_front_timeout().expect("entry must expire after the retry interval");
+        assert_eq!(popped.publish.inner.topic, ByteString::from_static("timeout/expired"));
+        assert_eq!(gauge.count(), 0);
     }
 }

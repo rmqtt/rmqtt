@@ -27,3 +27,34 @@ storage.redis-cluster.prefix = "session-{node}"
 ##circuit breaker. Set to "0s" to disable.
 ##Default: "15s"
 #backend_timeout = "15s"
+
+##─── Restore-time re-authorization ────────────────────────────────────────
+##Re-authorize persisted subscriptions against the current ACL rules when
+##offline sessions are rebuilt at startup. Denied subscriptions are pruned
+##before they are registered in the router. Set to false to keep the old
+##behavior (persisted subscriptions survive an ACL rule change).
+##Default: true
+#reauthorize_on_restore = true
+
+##Per-subscription timeout for the restore-time ACL check. A timed-out check
+##fails open (the subscription is kept). Set to "0s" to disable the timeout.
+##Default: "5s"
+#reauthorize_timeout = "5s"
+
+##Parallelism of the restore-time re-authorization: worker count of the
+##dedicated queues running the per-session authentication (Stage A) and the
+##per-subscription ACL check (Stage B). Default: CPU core count × 2.
+##Set to 1 to restore the serial behavior.
+#reauthorize_concurrency = 40
+
+##Sliding-window abort rule for the restore-time re-authorization: when the
+##timeout ratio over the last `reauth_abort_window` completed outcomes reaches
+##`reauth_abort_ratio`, broker startup is aborted. `reauth_abort_window = 3`
+##with `reauth_abort_ratio = 1.0` reproduces the legacy "3 consecutive
+##timeouts" rule.
+##Default: 100
+#reauth_abort_window = 100
+
+##Timeout ratio threshold (0.0..=1.0) of the sliding-window abort rule above.
+##Default: 0.3
+#reauth_abort_ratio = 0.3

@@ -247,7 +247,19 @@ pub struct Queue<T> {
 impl<T> Drop for Queue<T> {
     #[inline]
     fn drop(&mut self) {
-        log::debug!("Queue Drop ... len: {}", self.len());
+        // Reclaim the gauge for entries that were never popped (e.g. when a
+        // restored session is dropped because restore-time ACL
+        // re-authorization rejected it). Mirrors the `on_pop` calls made by
+        // `pop`.
+        let remaining = self.inner.get_mut().len();
+        log::debug!("Queue Drop ... len: {remaining}");
+        if remaining > 0 {
+            if let Some(f) = self.on_pop_fn.as_ref() {
+                for _ in 0..remaining {
+                    f();
+                }
+            }
+        }
     }
 }
 
@@ -348,5 +360,132 @@ mod test {
         while let Some(v) = rx.next().await {
             println!("{} queue recv: {:?}", Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"), v);
         }
+    }
+
+    #[test]
+    fn drop_reclaims_remaining_items_via_on_pop() {
+        use super::Queue;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let popped = Arc::new(AtomicUsize::new(0));
+        {
+            let mut q = Queue::new(8);
+            let p = popped.clone();
+            q.on_pop(move || {
+                p.fetch_add(1, Ordering::SeqCst);
+            });
+            assert!(q.push(1u32).is_ok());
+            assert!(q.push(2u32).is_ok());
+            assert!(q.push(3u32).is_ok());
+            assert_eq!(q.pop(), Some(1));
+            assert_eq!(popped.load(Ordering::SeqCst), 1);
+        }
+        // 1 popped + 2 remaining items (2, 3) reclaimed on Drop.
+        assert_eq!(popped.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn drop_empty_queue_does_not_call_on_pop() {
+        use super::Queue;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let popped = Arc::new(AtomicUsize::new(0));
+        {
+            let mut q = Queue::new(4);
+            let p = popped.clone();
+            q.on_pop(move || {
+                p.fetch_add(1, Ordering::SeqCst);
+            });
+            assert!(q.push(1u32).is_ok());
+            assert_eq!(q.pop(), Some(1));
+        }
+        // Only the explicit pop; an empty queue must not emit extra on_pop calls on Drop.
+        assert_eq!(popped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn drop_without_on_pop_handler_is_silent() {
+        use super::Queue;
+
+        let q = Queue::new(4);
+        assert!(q.push(1u32).is_ok());
+        assert!(q.push(2u32).is_ok());
+        // No `on_pop` registered: dropping a non-empty queue must be a no-op, not a panic.
+        drop(q);
+    }
+
+    #[test]
+    fn drop_reclaims_message_queue_gauge() {
+        use super::Queue;
+        use crate::utils::Counter;
+        use std::sync::Arc;
+
+        // Mirrors `Session::new`: `on_push` -> `stats.message_queues.inc()`,
+        // `on_pop` -> `stats.message_queues.dec()`.
+        let gauge = Arc::new(Counter::new());
+        {
+            let mut q = Queue::<u32>::new(8);
+            let g = gauge.clone();
+            q.on_push(move || g.inc());
+            let g = gauge.clone();
+            q.on_pop(move || g.dec());
+
+            assert!(q.push(1).is_ok());
+            assert!(q.push(2).is_ok());
+            assert!(q.push(3).is_ok());
+            assert_eq!(gauge.count(), 3);
+            assert_eq!(q.pop(), Some(1));
+            assert_eq!(gauge.count(), 2);
+        }
+        assert_eq!(gauge.count(), 0, "Drop must reclaim the gauge for items left in the queue");
+        assert_eq!(gauge.max(), 3);
+    }
+
+    #[tokio::main]
+    #[test]
+    async fn sender_early_policy_eviction_balances_gauge() {
+        use super::{Limiter, Policy, Queue};
+        use crate::utils::Counter;
+        use std::num::NonZeroU32;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let limiter = Limiter::new(NonZeroU32::new(1).unwrap(), Duration::from_millis(1000));
+
+        // Policy::Early: a full queue pops the oldest (on_pop) then pushes the
+        // new value (on_push), so the gauge must stay balanced.
+        let gauge = Arc::new(Counter::new());
+        let mut q = Queue::<u32>::new(1);
+        let g = gauge.clone();
+        q.on_push(move || g.inc());
+        let g = gauge.clone();
+        q.on_pop(move || g.dec());
+        let (tx, _rx) = limiter.channel(Arc::new(q));
+        let tx = tx.policy(|_v: &u32| -> Policy { Policy::Early });
+
+        assert!(tx.send(1).await.is_ok());
+        assert_eq!(gauge.count(), 1);
+        assert_eq!(tx.send(2).await, Err(1), "Early policy returns the evicted value");
+        assert_eq!(gauge.count(), 1, "evict + push must keep the gauge balanced");
+        assert_eq!(tx.pop(), Some(2));
+        assert_eq!(gauge.count(), 0);
+
+        // Policy::Current: a rejected push must not fire on_push/on_pop.
+        let gauge = Arc::new(Counter::new());
+        let mut q = Queue::<u32>::new(1);
+        let g = gauge.clone();
+        q.on_push(move || g.inc());
+        let g = gauge.clone();
+        q.on_pop(move || g.dec());
+        let (tx, _rx) = limiter.channel(Arc::new(q));
+
+        assert!(tx.send(10).await.is_ok());
+        assert_eq!(gauge.count(), 1);
+        assert_eq!(tx.send(20).await, Err(20), "Current policy rejects the incoming value");
+        assert_eq!(gauge.count(), 1, "rejected push must not change the gauge");
+        assert_eq!(tx.pop(), Some(10));
+        assert_eq!(gauge.count(), 0);
     }
 }

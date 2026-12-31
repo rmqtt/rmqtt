@@ -57,6 +57,21 @@ rmqtt_session_storage::register(&scx, true, false).await?;
 |------|------|--------|------|
 | `backend_timeout` | `string` | `"15s"` | 后端存储操作超时（`"0s"` 禁用） |
 
+### 恢复期重新鉴权
+
+启动重建持久离线会话时，会重新认证持久化的连接并按其当前 ACL 规则复检订阅；任一校验失败即
+丢弃整条会话（统一重置），不会进入路由。校验并行执行（`reauthorize_concurrency` 为每阶段
+worker 数）；超时同样丢弃会话，并计入滑动窗口：最近 `reauth_abort_window` 个完成结果中
+超时占比达到 `reauth_abort_ratio` 时中止 broker 启动。
+
+| 选项 | 类型 | 默认值 | 描述 |
+|------|------|--------|------|
+| `reauthorize_on_restore` | `bool` | `true` | 恢复时重新鉴权持久订阅；`false` 回到修复前行为 |
+| `reauthorize_timeout` | `string` | `"5s"` | 单条订阅校验超时（`"0s"` 禁用超时） |
+| `reauthorize_concurrency` | `usize` | CPU 核数 × 2 | 恢复期认证/ACL 并行 worker 数；`1` 恢复串行行为 |
+| `reauth_abort_window` | `usize` | `100` | 超时占比中止规则的滑动窗口大小（完成结果数） |
+| `reauth_abort_ratio` | `f32` | `0.3` | 窗口内触发启动中止的超时占比阈值（0.0..=1.0） |
+
 ## 依赖
 
 `rmqtt`（feature `plugin`）、`sled`、`redis`、`tokio`
