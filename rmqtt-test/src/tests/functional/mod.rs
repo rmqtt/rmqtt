@@ -124,6 +124,7 @@ pub mod subscribe_multi_filter_v5;
 pub mod sys_topic;
 pub mod tcp_keepalive;
 pub mod topic_alias_v5;
+pub mod topic_depth_limit;
 pub mod topic_rewrite;
 pub mod transport_quic_cert;
 pub mod transport_tls;

@@ -65,7 +65,6 @@ use std::convert::From as _f;
 use std::fmt;
 use std::num::NonZeroU16;
 use std::ops::{Deref, DerefMut};
-use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -100,7 +99,7 @@ use crate::queue::{self, Limiter, Policy};
 use crate::shared::MessageLoadCallback;
 #[cfg(feature = "retain")]
 use crate::shared::RetainLoadCallback;
-use crate::topic::is_valid_topic_name;
+use crate::topic::{is_valid_topic_name, topic_level_count, MAX_TOPIC_LEVELS};
 use crate::types::*;
 use crate::utils::timestamp_millis;
 use crate::Result;
@@ -1583,9 +1582,15 @@ impl SessionState {
     async fn _subscribe(&self, mut sub: Subscribe) -> Result<SubscribeReturn> {
         let listen_cfg = self.listen_cfg();
 
-        if listen_cfg.max_topic_levels > 0
-            && Topic::from_str(&sub.topic_filter)?.len() > listen_cfg.max_topic_levels
-        {
+        // A hard ceiling applies even when the listener sets `max_topic_levels = 0`
+        // (or a larger value): deep topics overflow the recursive trie/retain
+        // walks. The configured limit can only tighten it.
+        let max_levels = if listen_cfg.max_topic_levels > 0 {
+            listen_cfg.max_topic_levels.min(MAX_TOPIC_LEVELS)
+        } else {
+            MAX_TOPIC_LEVELS
+        };
+        if topic_level_count(&sub.topic_filter) > max_levels {
             return Err(MqttError::TooManyTopicLevels.into());
         }
 

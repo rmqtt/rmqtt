@@ -76,19 +76,20 @@ cd paho.mqtt.testing/interoperability
 
 | 套件 | 用例数 | 说明 |
 |-------|--------|------|
-| `functional_v3` | 51 | MQTT 3.1 规范符合性（连接边界、QoS 0/1/2、QoS 2 去重/PUBREL 重发、保留消息、遗嘱、Keep Alive、会话、通配符含 `$SYS`、边界、协议错误） |
-| `functional_v311` | 200 | MQTT 3.1.1 规范符合性（含二次 CONNECT 拒绝、保留消息边界、Session Present、非首层 `$` 级、协议错误、连接抖动防护、`$SYS` 统计与客户端事件、离线队列溢出策略、共享订阅三种分派策略、自动订阅、主题重写、P2P、桥接来源识别，以及存活 CleanSession=0 连接被接管时发布旧 Will（#589）） |
-| `functional_v5` | 217 | MQTT 5.0 规范符合性（含共享订阅设置 No Local 按协议错误返回 DISCONNECT 0x82（#593）、CONNACK 能力通告、会话过期含 DISCONNECT SEI=0、主题别名、流控、Retain Handling、协议错误、连接抖动防护与 HTTP 解封、被拒连接仍进观察者计数、消息存储重放与过期、监听器配额与 `$limit`/`$exclusive`、ACL 撤销与在线共享组成员、恢复期重新鉴权与统一重置（认证失败/过期/超时或任一恢复订阅被拒/超时即清整个离线会话，`session_present = 0`）、恢复超时与 3 连超时中止启动、AuthInfo 优先级、恢复丢弃后的 message_queues 指标回收与 D4-C resume 复核以及接管遗嘱发布：可恢复 SEI=60 会话上 Will Delay 为 0/缺省时仍发布旧 Will，CS=1 与离线待发 Will 立即发布，仅 CS=0 且 Will Delay > 0 才抑制（#589），以及 CONNECT SEI=0 会话上非法非 0 DISCONNECT Session Expiry Interval 按协议错误返回 DISCONNECT 0x82 并关闭连接且不删 Will（#588），以及与 DISCONNECT SEI=0 竞速的 CleanStart=0 接管回答 `session_present = 0` 且不继承订阅，另含未带 SEI 与合法 SEI=120 覆盖的恢复正控（#585）） |
+| `functional_v3` | 52 | MQTT 3.1 规范符合性（连接边界、QoS 0/1/2、QoS 2 去重/PUBREL 重发、保留消息、遗嘱、Keep Alive、会话、通配符含 `$SYS`、边界、协议错误）、主题层级上限 |
+| `functional_v311` | 204 | MQTT 3.1.1 规范符合性（含二次 CONNECT 拒绝、保留消息边界、Session Present、非首层 `$` 级、协议错误、连接抖动防护、`$SYS` 统计与客户端事件、离线队列溢出策略、共享订阅三种分派策略、自动订阅、主题重写、P2P、桥接来源识别，以及存活 CleanSession=0 连接被接管时发布旧 Will（#589）），以及主题层级上限用例（深 SUBSCRIBE 被拒；`topic-depth` 夹具上 retained 深发布与 retained 遗嘱在 `max_topic_levels = 1000` 下仍被拒） |
+| `functional_v5` | 228 | MQTT 5.0 规范符合性（含共享订阅设置 No Local 按协议错误返回 DISCONNECT 0x82（#593）、CONNACK 能力通告、会话过期含 DISCONNECT SEI=0、主题别名、流控、Retain Handling、协议错误、连接抖动防护与 HTTP 解封、被拒连接仍进观察者计数、消息存储重放与过期、监听器配额与 `$limit`/`$exclusive`、ACL 撤销与在线共享组成员、恢复期重新鉴权与统一重置（认证失败/过期/超时或任一恢复订阅被拒/超时即清整个离线会话，`session_present = 0`）、恢复超时与 3 连超时中止启动、AuthInfo 优先级、恢复丢弃后的 message_queues 指标回收与 D4-C resume 复核以及接管遗嘱发布：可恢复 SEI=60 会话上 Will Delay 为 0/缺省时仍发布旧 Will，CS=1 与离线待发 Will 立即发布，仅 CS=0 且 Will Delay > 0 才抑制（#589），以及 CONNECT SEI=0 会话上非法非 0 DISCONNECT Session Expiry Interval 按协议错误返回 DISCONNECT 0x82 并关闭连接且不删 Will（#588），以及与 DISCONNECT SEI=0 竞速的 CleanStart=0 接管回答 `session_present = 0` 且不继承订阅，另含未带 SEI 与合法 SEI=120 覆盖的恢复正控（#585）），以及主题层级上限用例（深 SUBSCRIBE/PUBLISH/retain/$share 形式受内置 200 层上限约束，200 层授予/201 层拒绝） |
 | `stress` | 6 | 连接负载、发布负载、扇出、混合 QoS、批量订阅、保留消息洪泛 |
 | `chaos` | 19 | Broker 重启（单节点/集群 broadcast、raft/整集群）、重启后会话路由、连接风暴、重连、QoS 1 可靠性、慢消费者、会话存储启动加载 |
 
-> functional_v5 的 217 个用例中，155 个在默认配置组运行；其余 62 个因需要不同的 broker
+> functional_v5 的 228 个用例中，164 个在默认配置组运行；其余 64 个因需要不同的 broker
 > 配置，自动拆分为 `functional_v5@retain-disabled` / `functional_v5@pubrel-collision` /
 > `functional_v5@issue532-ramp` / `functional_v5@issue532-ramp-tls` /
 > `functional_v5@flapping` / `functional_v5@flapping-order` /
 > `functional_v5@plugin-msg-store` / `functional_v5@plugin-limits` /
 > `functional_v5@issue558-acl-granted` / `functional_v5@issue558-acl-revoked` /
-> `functional_v5@issue558-restore-granted` / `functional_v5@issue558-auth-http-timeout` / `functional_v5@issue580-acl-takeover` / `functional_v5@issue579-acl-race` 子套件；默认 broker
+> `functional_v5@issue558-restore-granted` / `functional_v5@issue558-auth-http-timeout` / `functional_v5@issue580-acl-takeover` / `functional_v5@issue579-acl-race` /
+> `functional_v5@topic-depth` 子套件；默认 broker
 > 配置为自包含的 `rmqtt-test/configs/default/rmqtt.toml`，配置切换仅发生在 suite 边界。
 
 ```bash

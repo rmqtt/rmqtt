@@ -130,7 +130,7 @@ impl Listeners {
 | `mqueue_rate_limit` | `(NonZeroU32, Duration)` | `(MAX, 1s)` | 队列速率（突发量，周期） |
 | `max_clientid_len` | `usize` | `65535` | 最大 ClientId 长度 |
 | `max_qos_allowed` | `QoS` | `2` (ExactlyOnce) | 允许的最大 QoS |
-| `max_topic_levels` | `usize` | `0`（不限） | 最大主题层级数 |
+| `max_topic_levels` | `usize` | `0`（不额外限制；硬上限 200） | 最大主题层级数（订阅），超过 200 按 200 封顶 |
 | `session_expiry_interval` | `Duration` | `7200s` | 会话过期时间 |
 | `max_session_expiry_interval` | `Duration` | `0` | 客户端可请求的最大过期时间 |
 | `message_retry_interval` | `Duration` | `30s` | QoS 消息重试间隔 |

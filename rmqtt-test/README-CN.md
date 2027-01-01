@@ -218,6 +218,9 @@ configs/
                              # （1929 / 5425，mock auth 19027）
   issue579-acl-race/         # issue #579：占位符首包竞态夹具
                              # （1927 / 5426，仅 rmqtt-acl）
+  topic-depth/               # 2027-01-01 私有安全报告：深 topic 栈溢出；
+                             # max_topic_levels = 1000 + retainer +
+                             # shared-subscription（1971 / 5441）
 ```
 
 `plugin-*` 这批 fixture 全部由 harness 托管：对应用例同时声明
@@ -248,7 +251,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 ## 📋 测试套件
 
-### functional_v3（51 个用例）— MQTT 3.1
+### functional_v3（52 个用例）— MQTT 3.1
 
 针对 MQTT v3.1（IBM MQIsdp）的规范符合性套件，覆盖正向、反向与边界场景：
 
@@ -263,11 +266,12 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 会话 | `session_v3_persistent` / `clean` / `offline_queue` |
 | 通配符 | `wildcard_v3_plus` / `hash` / `overlap` / `dollar_topics` / `case_sensitive` / `leading_slash` |
 | 边界 | `boundary_v3_empty_payload` / `large_payload` / `long_topic` / `special_chars_topic` / `max_keepalive` / `rapid_subscribe` |
+| 主题深度上限（2027-01-01 私有安全报告） | `topic_depth_subscribe_overflow_v3` —— 10,000 个 `/`（10,001 层）的 SUBSCRIBE 必须被拒绝且 broker 存活（修复前 trie 递归会栈溢出直接中止进程） |
 | 协议错误 | `protocol_error_v3_subscribe_qos3` / `publish_packet_id_zero` / `publish_empty_topic` / `bad_remaining_length` / `empty_topic_filter`（订阅/取消订阅）/ `reserved_packet_type` / `subscribe_qos0_fixed_header` |
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（200 个用例）— MQTT 3.1.1
+### functional_v311（204 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -297,8 +301,9 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符授权（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接已生效；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 无状态占位符匹配看门：任何连接都不得向 `rule.topics.tree` 写入占位符分支（只可见静态 `static/#` 对照分支） |
 | Issue #571 ACL 匹配器收尾（自管 broker，1961–1963 / 5461–5463） | `issue571_user_eq_all_is_literal_v311` —— 单独的 `"all"` 是 `User::All`，而 `{ user = { eq = "all" } }` 只匹配字面用户名 `all`；`issue571_deny_ignores_password_superuser_v311` —— `deny` 规则静默忽略 `password` / `superuser`（锁定当前行为）；`issue571_empty_eq_matches_empty_username_v311` —— 空 `eq` 只匹配零长用户名 |
 | Issue #579（`issue579-acl-placeholder` / `issue579-acl-race`） | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` —— 收到 CONNACK 后的首包 SUBSCRIBE/PUBLISH 不得与占位符展开竞态（原始 TCP 流水线 + 普通客户端无等待）；`issue579_disconnect_before_expansion_no_leak_v311` —— 握手期间 abortive close 不得残留占位符树条目；`issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` —— 同 ClientId 接管不产生陈旧 `%u` 树条目或越权；`issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` —— 无状态通配符占位符匹配保持 `+` 不覆盖 `#`、根 `$` 隔离与父级 topic 语义；`issue579_settled_control_v311` 正控 |
+| 主题深度上限（2027-01-01 私有安全报告） | `topic_depth_subscribe_overflow_v311` —— 10,000 个 `/` 的 SUBSCRIBE 下 broker 不得中止，必须拒绝（或关闭连接），随后以新客户端做发布/订阅存活对照；`topic_depth_retained_despite_max_levels_v311` 与 `topic_depth_will_retained_overflow_v311`（夹具 `topic-depth`，`max_topic_levels = 1000` + retainer）—— 10,000 个 `/` 的保留 PUBLISH / CONNECT 遗嘱必须被拒绝、不得写入保留存储，且 broker 保持存活 |
 
-### functional_v5（217 个用例）— MQTT 5.0
+### functional_v5（228 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -330,6 +335,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | Keep Alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option`（仅 Linux，其他平台跳过）/ `issue582_small_keepalive_deadline_v5`（issue #582：KA < 6s 时 v5 服务端保活定时器同样在 1.5 倍 KA 内关闭） |
 | Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` —— 占位符 tree 接管竞态的 MQTT 5.0 面（订阅与发布）；同一个 Will ACL 挂起机制 |
 | Issue #579（`issue579-acl-race`） | `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5` —— MQTT 5.0 首包 SUBSCRIBE/PUBLISH 竞态（原始 TCP 流水线） |
+| 主题深度上限（2027-01-01 私有安全报告） | `topic_depth_subscribe_overflow_v5` —— 10,000 个 `/` 的 SUBSCRIBE 被拒且 broker 存活；`topic_depth_subscribe_mixed_packet_v5` —— 同一 SUBSCRIBE 同时带深 filter 与普通 filter 时普通 filter 仍授予并投递；`topic_depth_boundary_subscribe_v5` / `topic_depth_publish_boundary_v5` —— 200 层授予并路由、201 层拒绝；`topic_depth_publish_overflow_v5` —— 10,000 层的 PUBLISH 不投递；`topic_depth_retained_publish_overflow_v5`（夹具 `topic-depth`）—— 10,000 层的保留 PUBLISH 不入库；`topic_depth_hard_cap_beats_config_v5`（夹具 `topic-depth`，`max_topic_levels = 1000`）—— 300 层仍被拒、200 层授予；`topic_depth_share_prefix_v5` —— `$share/g/<10k>` 被拒而 `$share/g/<200 层>` 授予（前缀不计入层数预算） |
 | 消息生命周期（issue #513） | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] —— **已修复并转为 PASS**（发出的 `Message Expiry Interval` 会扣除其在保留存储中的停留时间）；`message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] —— **已修复并转为 PASS**（未完成的 QoS 2 交换不再被消息过期删除）；`oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] —— 同一缺陷在「排队投递」与「保留消息」两条路径上的表现，**已修复并转为 PASS**；见下方说明 |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable`（在 `functional_v5@retain-disabled` 子套件中真正执行） |
 | 连接抖动防护（`flapping` 配置） | `flapping_ban_v5` —— 前 3 次 CONNECT 全部 0x00；第 4 次起被拒并返回 **0x8A**（Banned），同时 `$SYS/brokers/{node}/flapping/banned` 收到 `"dimension":"clientid"` / `"count":4` 的通告；等待 `ban_time` 到期后一次连接即通过（验证触发封禁时已丢弃窗口，不会「解封即复封」） |
@@ -346,8 +352,8 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 217 个用例：默认配置组运行其中 155 个，其余 62 个因需要不同的
-> broker 配置，构建时按配置拆分为 22 个子套件（见上方「Broker 配置」章节）：
+> functional_v5 共 228 个用例：默认配置组运行其中 164 个，其余 64 个因需要不同的
+> broker 配置，构建时按配置拆分为 23 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
 > `functional_v5@flapping`（2）、`functional_v5@flapping-order`（1）、
@@ -364,7 +370,8 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `functional_v5@issue-acl-placeholder-user`（1）与
 > `functional_v5@issue-session-takeover`（3）（下方安全报告复现用例）、
 > `functional_v5@issue580-acl-takeover`（2，issue #580 占位符 tree 接管用例），
-> 以及 `functional_v5@issue579-acl-race`（2，issue #579 占位符首包竞态/泄漏用例）。
+> 以及 `functional_v5@issue579-acl-race`（2，issue #579 占位符首包竞态/泄漏用例）
+> 与 `functional_v5@topic-depth`（2，深 topic 的保留 PUBLISH 与硬上限优先于配置用例）。
 > 全量 `--suites functional_v5` 的汇总为
 > `Total: 207 | Passed: 195 | Failed: 6 | Skipped: 1 | ExpectedFail: 3 | Info: 2`
 > （issue #558 在 `rmqtt-acl` / `http_acl_req` 下的用例全通过，6 条 `ExpectedFail` 已翻为

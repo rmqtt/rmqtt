@@ -58,7 +58,7 @@ pub type Result<T> = anyhow::Result<T, Error>;
 | `.mqueue_rate_limit(burst, period)` | `(NonZeroU32, Duration)` | `(MAX, 1s)` |
 | `.max_clientid_len(n)` | `usize` | `65535` |
 | `.max_qos_allowed(q)` | `QoS` | `ExactlyOnce` |
-| `.max_topic_levels(n)` | `usize` | `0`（不限） |
+| `.max_topic_levels(n)` | `usize` | `0`（不额外限制；硬上限 200） |
 | `.session_expiry_interval(d)` | `Duration` | `7200s` |
 | `.max_session_expiry_interval(d)` | `Duration` | `0`（不限） |
 | `.message_retry_interval(d)` | `Duration` | `20s` |
