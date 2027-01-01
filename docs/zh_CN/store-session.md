@@ -52,12 +52,32 @@ storage.redis-cluster.prefix = "session-{node}"
 ##Set to "0s" to disable.
 ##Default: "15s"
 #backend_timeout = "15s"
+
+##启动重建离线会话时按当前 ACL 规则重新校验持久订阅；被拒订阅在注册路由前剪除。
+##设为 false 保留旧行为（持久订阅跨 ACL 规则变更继续生效）。
+##Default: true
+#reauthorize_on_restore = true
+
+##恢复期单条 ACL 校验超时；超时丢弃整条会话（统一重置）。设为 "0s" 禁用超时。
+##Default: "5s"
+#reauthorize_timeout = "5s"
+
+##恢复期鉴权并行度（会话认证与按订阅 ACL 校验专用队列的 worker 数）。
+##默认：CPU 核数 × 2；设为 1 恢复串行行为。
+#reauthorize_concurrency = 40
+
+##滑动窗口中止规则：最近 `reauth_abort_window` 个完成结果中超时占比达到
+##`reauth_abort_ratio` 时中止 broker 启动。默认 100 / 0.3。
+#reauth_abort_window = 100
+#reauth_abort_ratio = 0.3
 ```
 
 当前支持"sled"、"redis"和"redis-cluster"三种存储引擎。"sled"是存储在本地，需要配置存储位置和在内存中的缓存容量，适当大小可以提高读写效率。
 前缀配置方便不同rmqtt节点使用同一套redis存储服务。{node}将被替换为当前节点标识。
 
 熔断器（Circuit Breaker）参数继承自主配置文件 `rmqtt.toml` 中的全局 `[circuit_breaker]` 配置段（失败率阈值、滑动窗口类型/大小、最小调用次数、OPEN 持续时间、慢调用阈值等）。插件仅允许覆盖存储后端操作超时 `backend_timeout`（默认值：`"15s"`，设为 `"0s"` 可禁用超时）。
+
+`reauthorize_on_restore`（默认 `true`）在启动重建离线会话时重新认证持久化连接并按当前 ACL 规则复检持久订阅，任一被拒或超时即丢弃整条会话（统一重置），不会进入路由。校验并行执行（`reauthorize_concurrency`，默认 CPU 核数 × 2，`1` 恢复串行）；`reauthorize_timeout`（默认 `"5s"`，`"0s"` 禁用）限制单条校验，滑动窗口在最近 `reauth_abort_window`（默认 `100`）个完成结果中超时占比达到 `reauth_abort_ratio`（默认 `0.3`）时中止 broker 启动。
 
 默认情况下并没有启动此插件，如果要开启此插件，必须在主配置文件“rmqtt.toml”中的“plugins.default_startups”配置中添加“rmqtt-session-storage”项，如：
 ```bash

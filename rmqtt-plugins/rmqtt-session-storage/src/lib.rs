@@ -16,16 +16,20 @@
 #![deny(unsafe_code)]
 
 use anyhow::anyhow;
+use std::collections::{HashMap, VecDeque};
 use std::convert::From as _;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::channel::{mpsc, oneshot};
+use futures::stream::FuturesUnordered;
 use futures::{SinkExt, StreamExt};
 use serde_json::{self, json};
 
+use rmqtt::acl::AuthInfo;
 use rmqtt::{
     fitter::Fitter,
     hook::{Handler, HookResult, Parameter, Register, ReturnType, Type},
@@ -33,7 +37,10 @@ use rmqtt::{
     register,
     session::Session,
     types::DisconnectInfo,
-    types::{ClientId, ConnectInfo, Disconnect, From, Publish, SessionSubMap, SessionSubs, TimestampMillis},
+    types::{
+        ClientId, ConnectAckReason, ConnectInfo, Disconnect, FitterType, From, Publish, SessionSubMap,
+        SessionSubs, Subscribe, Superuser, TimestampMillis,
+    },
     utils::timestamp_millis,
     Result,
 };
@@ -64,7 +71,104 @@ mod session;
 
 enum RebuildChanType {
     Session(Session, Duration),
-    Done(oneshot::Sender<()>),
+    Done(oneshot::Sender<RebuildResult>),
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct RebuildResult {
+    aborted: bool,
+}
+
+enum ReauthOutcome {
+    Allowed,
+    Denied { topic_filter: String },
+    TimedOut { topic_filter: String },
+}
+
+/// Dedicated queue for parallel restore-time `client_authenticate` (Stage A).
+/// Workers are overridden at use site with `reauthorize_concurrency`.
+const SESSION_REAUTH_AUTH_EXEC: (&str, usize, usize) = ("SESSION_REAUTH_AUTH_EXEC", 8, 50_000);
+/// Dedicated queue for parallel restore-time `client_subscribe_check_acl`
+/// (Stage B, per subscription). Workers are overridden at use site.
+const SESSION_REAUTH_ACL_EXEC: (&str, usize, usize) = ("SESSION_REAUTH_ACL_EXEC", 8, 50_000);
+/// Grace period before exiting on startup abort so async session deletions
+/// and sled's periodic flush can become durable.
+const ABORT_FLUSH_GRACE: Duration = Duration::from_millis(1000);
+
+/// Sliding-window timeout monitor for the parallel restore-time re-authorization.
+///
+/// Replaces the legacy serial "3 consecutive timeouts" rule: startup is aborted when
+/// the timeout ratio over the last `window` completed outcomes reaches `ratio`.
+/// The legacy serial behavior is preserved by `window = 3, ratio = 1.0`
+/// (three consecutive timeouts trip a full window).
+struct TimeoutWindow {
+    window: usize,
+    ratio: f32,
+    ring: VecDeque<bool>,
+    timeouts: usize,
+}
+
+impl TimeoutWindow {
+    fn new(window: usize, ratio: f32) -> Self {
+        Self { window: window.max(1), ratio: ratio.clamp(0.0, 1.0), ring: VecDeque::new(), timeouts: 0 }
+    }
+
+    /// Push one completed outcome; returns `true` when the abort condition trips.
+    /// The check is skipped until the window is full, so the first few outcomes
+    /// of a large restore never abort by themselves.
+    fn push(&mut self, timed_out: bool) -> bool {
+        if self.ring.len() == self.window && self.ring.pop_front().unwrap_or(false) {
+            self.timeouts = self.timeouts.saturating_sub(1);
+        }
+        if timed_out {
+            self.timeouts += 1;
+        }
+        self.ring.push_back(timed_out);
+        self.ring.len() == self.window && (self.timeouts as f32 / self.ring.len() as f32) >= self.ratio
+    }
+}
+
+/// Outcome of one parallel Stage A authentication task.
+enum AuthOutcome {
+    Authenticated((ConnectAckReason, Superuser, Option<AuthInfo>)),
+    TimedOut,
+    /// The executor dropped the task (queue closed or overflow); treated like
+    /// a timeout by the abort window.
+    Dropped,
+}
+
+/// Per-session data staged while its Stage A authentication is in flight, so
+/// the producer loop can keep feeding the pipeline without holding sled row
+/// borrows across awaits.
+struct PendingRebuild {
+    id_key: StoredKey,
+    id: rmqtt::types::Id,
+    fitter: FitterType,
+    listen_cfg: rmqtt::types::ListenerConfig,
+    max_inflight: std::num::NonZeroU16,
+    max_mqueue_len: usize,
+    subs: SessionSubs,
+    disconnect_info: Option<DisconnectInfo>,
+    offline_msgs: Vec<(From, Publish)>,
+    inflight_msgs: Vec<OutInflightMessage>,
+    in_inflight_pids: Vec<u16>,
+    session_expiry_interval: i64,
+    created_at: TimestampMillis,
+    connected_at: TimestampMillis,
+    conn_info: std::sync::Arc<ConnectInfo>,
+}
+
+/// In-flight Stage A authentication tasks, collected in completion order.
+type AuthInFlight =
+    FuturesUnordered<std::pin::Pin<Box<dyn std::future::Future<Output = (usize, AuthOutcome)> + Send>>>;
+
+/// Consumer-side counters for the restore-time subscription re-authorization,
+/// updated from parallel rebuild tasks.
+#[derive(Default)]
+struct ReauthCounters {
+    checked: AtomicUsize,
+    denied: AtomicUsize,
+    timed_out: AtomicUsize,
 }
 
 type OfflineMessageOptionType = Option<(ClientId, From, Publish)>;
@@ -308,29 +412,210 @@ impl StoragePlugin {
         Ok(())
     }
 
-    fn start_local_runtime(scx: ServerContext) -> mpsc::Sender<RebuildChanType> {
+    /// Re-check every restored subscription against the current ACL rules
+    /// (consumer side, before the session is exposed to the broker).
+    ///
+    /// Returns `(checked, outcome)`. Unified reset: a denied or timed-out
+    /// subscription drops the whole session on the caller side.
+    ///
+    /// Per-subscription checks run in parallel on a dedicated queue
+    /// (`reauthorize_concurrency` workers). The checks are read-only, so the
+    /// tasks that are still queued when the first failure completes are
+    /// harmless no-ops.
+    async fn reauthorize_session_subscriptions(
+        scx: &ServerContext,
+        cfg: &PluginConfig,
+        session: &Session,
+    ) -> (usize, ReauthOutcome) {
+        let timeout = cfg.reauthorize_timeout;
+        let subs = match session.subscriptions().await {
+            Ok(subs) => subs,
+            Err(e) => {
+                log::warn!("{:?} restore-time re-authorization: subscriptions() error, {e}", session.id);
+                return (0, ReauthOutcome::Allowed);
+            }
+        };
+        let snapshot: Vec<_> = {
+            let guard = subs.read().await;
+            guard.iter().map(|(tf, opts)| (tf.clone(), opts.clone())).collect()
+        };
+        if snapshot.is_empty() {
+            return (0, ReauthOutcome::Allowed);
+        }
+
+        let conc = cfg.reauthorize_concurrency.max(1);
+        let acl_exec = scx.get_exec((SESSION_REAUTH_ACL_EXEC.0, conc, SESSION_REAUTH_ACL_EXEC.2));
+        let hook = scx.extends.hook_mgr().hook(session.clone());
+        // Task output: (topic filter, check result, timed out or dropped).
+        let mut futs = FuturesUnordered::new();
+        for (tf, opts) in snapshot {
+            let sub = Subscribe { topic_filter: tf.clone(), opts };
+            let hook = hook.clone();
+            let exec = acl_exec.clone();
+            let tf_err = tf.clone();
+            let task = async move {
+                let check = async { hook.client_subscribe_check_acl(&sub).await };
+                if timeout.is_zero() {
+                    (tf, check.await, false)
+                } else {
+                    match tokio::time::timeout(timeout, check).await {
+                        Ok(res) => (tf, res, false),
+                        Err(_) => (tf, None, true),
+                    }
+                }
+            };
+            futs.push(Box::pin(async move {
+                match exec.spawn(task).result().await {
+                    Ok(outcome) => outcome,
+                    Err(_) => (tf_err, None, true),
+                }
+            }));
+        }
+
+        let mut checked = 0usize;
+        while let Some((tf, result, timed_out)) = futs.next().await {
+            checked += 1;
+            if timed_out {
+                return (checked, ReauthOutcome::TimedOut { topic_filter: tf.to_string() });
+            }
+            if let Some(result) = result {
+                if result.failure() {
+                    // Unified reset: first failure wins; dropping `futs` cancels
+                    // the remaining per-sub checks of this session.
+                    return (checked, ReauthOutcome::Denied { topic_filter: tf.to_string() });
+                }
+            }
+        }
+        (checked, ReauthOutcome::Allowed)
+    }
+
+    fn start_local_runtime(scx: ServerContext, cfg: Arc<PluginConfig>) -> mpsc::Sender<RebuildChanType> {
         let (tx, mut rx) = futures::channel::mpsc::channel::<RebuildChanType>(100_000);
-        let exec = scx.get_exec("SESSION_REBUILD_EXEC");
+        // The rebuild queue executes the whole per-session pipeline (Stage B
+        // ACL checks + Stage C restart/registration). Its worker count covers
+        // the re-authorization parallelism so the per-session tasks are not
+        // the serialization point; the per-subscription parallelism happens on
+        // the dedicated ACL queue inside each task.
+        let rebuild_workers = cfg.reauthorize_concurrency.max(1).max(8);
+        let exec = scx.get_exec(("SESSION_REBUILD_EXEC", rebuild_workers, 50_000));
+        let counters = Arc::new(ReauthCounters::default());
+        let abort_window = Arc::new(std::sync::Mutex::new(TimeoutWindow::new(
+            cfg.reauth_abort_window,
+            cfg.reauth_abort_ratio,
+        )));
+        let aborted = Arc::new(AtomicBool::new(false));
         tokio::spawn(async move {
             let now = std::time::Instant::now();
+            let mut reauthorize_enabled: Option<bool> = None;
             while let Some(msg) = rx.next().await {
                 match msg {
                     RebuildChanType::Session(session, session_expiry_interval) => {
-                        match SessionState::offline_restart(session.clone(), session_expiry_interval).await {
-                            Err(e) => {
-                                log::warn!("Rebuild offline sessions error, {e}");
+                        if aborted.load(Ordering::SeqCst) {
+                            // Sliding-window timeout abort: remaining sessions
+                            // are ignored and dropped (Session Drop triggers
+                            // StorageSession::on_drop and removes the
+                            // persisted session as well).
+                            log::debug!(
+                                "{:?} restore aborted; dropping remaining restored session",
+                                session.id
+                            );
+                            drop(session);
+                            continue;
+                        }
+
+                        let enabled = match reauthorize_enabled {
+                            Some(enabled) => enabled,
+                            None => {
+                                let handler_registered =
+                                    scx.extends.hook_mgr().has_handler(Type::ClientSubscribeCheckAcl).await;
+                                let enabled = cfg.reauthorize_on_restore && handler_registered;
+                                log::info!(
+                                    "restore-time subscription re-authorization: enabled={enabled}, \
+                                     reauthorize_on_restore={}, timeout={:?}, \
+                                     ClientSubscribeCheckAcl handler registered={handler_registered}",
+                                    cfg.reauthorize_on_restore,
+                                    cfg.reauthorize_timeout
+                                );
+                                reauthorize_enabled = Some(enabled);
+                                enabled
                             }
-                            Ok(msg_tx) => {
-                                // `session_entry.set` consumes the session, so take the
-                                // subscriptions (SessionSubs is Clone) and the id out first.
-                                let subs = session.subscriptions().await;
-                                let session_id = session.id.clone();
-                                let scx_for_task = scx.clone();
+                        };
 
-                                let mut session_entry = scx.extends.shared().await.entry(session.id.clone());
+                        let task_scx = scx.clone();
+                        let task_cfg = cfg.clone();
+                        let task_counters = counters.clone();
+                        let task_window = abort_window.clone();
+                        let task_aborted = aborted.clone();
+                        // One task per session: Stage B (parallel per-sub
+                        // ACL checks) followed by Stage C (offline restart +
+                        // peers registration + router registration).
+                        let task = async move {
+                            if enabled {
+                                let (checked, outcome) =
+                                    Self::reauthorize_session_subscriptions(&task_scx, &task_cfg, &session)
+                                        .await;
+                                task_counters.checked.fetch_add(checked, Ordering::SeqCst);
+                                match outcome {
+                                    ReauthOutcome::Denied { topic_filter } => {
+                                        task_counters.denied.fetch_add(1, Ordering::SeqCst);
+                                        let id = session.id.clone();
+                                        log::warn!(
+                                            "{id:?} restore subscription ACL denied by `{topic_filter}`, \
+                                             dropping restored session"
+                                        );
+                                        drop(session);
+                                        return;
+                                    }
+                                    ReauthOutcome::TimedOut { topic_filter } => {
+                                        task_counters.timed_out.fetch_add(1, Ordering::SeqCst);
+                                        let trip =
+                                            task_window.lock().unwrap_or_else(|e| e.into_inner()).push(true);
+                                        let id = session.id.clone();
+                                        log::warn!(
+                                            "{id:?} restore subscription ACL timed out after {:?} \
+                                             for `{topic_filter}`, dropping restored session",
+                                            task_cfg.reauthorize_timeout
+                                        );
+                                        drop(session);
+                                        if trip {
+                                            // Read the window stats in a scoped block: locking
+                                            // the mutex twice inside one `log::error!` argument
+                                            // list would deadlock (the first guard live until the
+                                            // end of the statement).
+                                            let (timeouts, window_len) = {
+                                                let w = task_window.lock().unwrap_or_else(|e| e.into_inner());
+                                                (w.timeouts, w.ring.len())
+                                            };
+                                            log::error!(
+                                                "restore subscription ACL timeout ratio reached \
+                                                 {timeouts}/{window_len} within the sliding window; \
+                                                 aborting broker startup and dropping remaining \
+                                                 restored sessions"
+                                            );
+                                            task_aborted.store(true, Ordering::SeqCst);
+                                        }
+                                        return;
+                                    }
+                                    ReauthOutcome::Allowed => {}
+                                }
+                            }
 
-                                let id = session_entry.id().clone();
-                                let task_fut = async move {
+                            match SessionState::offline_restart(session.clone(), session_expiry_interval)
+                                .await
+                            {
+                                Err(e) => {
+                                    log::warn!("Rebuild offline sessions error, {e}");
+                                }
+                                Ok(msg_tx) => {
+                                    // `session_entry.set` consumes the session, so take the
+                                    // subscriptions (SessionSubs is Clone) and the id out first.
+                                    let subs = session.subscriptions().await;
+                                    let session_id = session.id.clone();
+                                    let scx_for_task = task_scx.clone();
+
+                                    let mut session_entry =
+                                        task_scx.extends.shared().await.entry(session.id.clone());
+
                                     if let Err(e) = session_entry.set(session, msg_tx).await {
                                         log::warn!(
                                             "{:?} Rebuild offline sessions error, {:?}",
@@ -340,12 +625,7 @@ impl StoragePlugin {
                                     } else {
                                         // Session successfully restored into peers: register its
                                         // subscriptions in the router so that publishes matching
-                                        // them are routable immediately (issue #475). Previously
-                                        // `rebuild_offline_sessions` never called `router().add(..)`,
-                                        // so between the broker restart and the client's reconnect
-                                        // any matching publish was PUBACKed and silently dropped,
-                                        // while the reconnect still saw `session_present = 1`
-                                        // (violating MQTT-3.2.2-2).
+                                        // them are routable immediately (issue #475).
                                         if let Ok(subs) = subs {
                                             for (tf, opts) in subs.read().await.iter() {
                                                 if let Err(e) = scx_for_task
@@ -368,33 +648,30 @@ impl StoragePlugin {
                                             );
                                         }
                                     }
-                                };
-                                if let Err(e) = exec.spawn(task_fut).await {
-                                    log::warn!(
-                                        "{:?} Rebuild offline sessions error, {:?}",
-                                        id,
-                                        e.to_string()
-                                    );
-                                }
-
-                                let completed_count = exec.completed_count().await;
-                                if completed_count > 0 && completed_count % 5000 == 0 {
-                                    log::info!(
-                                        "{:?} Rebuild offline sessions, completed_count: {}, active_count: {}, waiting_count: {}, rate: {:?}",
-                                        id,
-                                        exec.completed_count().await, exec.active_count(), exec.waiting_count(), exec.rate().await
-                                    );
                                 }
                             }
+                        };
+                        if let Err(e) = exec.spawn(task).await {
+                            log::warn!("rebuild offline sessions, spawn task error, {e}");
                         }
                     }
                     RebuildChanType::Done(done_tx) => {
                         let _ = exec.flush().await;
-                        let _ = done_tx.send(());
+                        let _ = done_tx.send(RebuildResult { aborted: aborted.load(Ordering::SeqCst) });
                         log::info!(
-                                    "Rebuild offline sessions, completed_count: {}, active_count: {}, waiting_count: {}, rate: {:?}, cost: {:?}",
-                                    exec.completed_count().await, exec.active_count(), exec.waiting_count(), exec.rate().await, now.elapsed()
-                                );
+                            "Rebuild offline sessions, completed_count: {}, active_count: {}, \
+                             waiting_count: {}, rate: {:?}, cost: {:?}, restore_reauth_checked: {}, \
+                             restore_reauth_denied: {}, restore_reauth_timed_out: {}, aborted: {}",
+                            exec.completed_count().await,
+                            exec.active_count(),
+                            exec.waiting_count(),
+                            exec.rate().await,
+                            now.elapsed(),
+                            counters.checked.load(Ordering::SeqCst),
+                            counters.denied.load(Ordering::SeqCst),
+                            counters.timed_out.load(Ordering::SeqCst),
+                            aborted.load(Ordering::SeqCst)
+                        );
                         break;
                     }
                 }
@@ -410,7 +687,7 @@ impl Plugin for StoragePlugin {
     #[inline]
     async fn init(&mut self) -> Result<()> {
         log::info!("{} init", self.name());
-        let rebuild_tx = Self::start_local_runtime(self.scx.clone());
+        let rebuild_tx = Self::start_local_runtime(self.scx.clone(), self.cfg.clone());
 
         self.register
             .add(
@@ -700,10 +977,58 @@ impl StorageHandler {
         Self { scx, storage_db, cfg, stored_session_infos, rebuild_tx }
     }
 
-    //Rebuild offline sessions.
-    async fn rebuild_offline_sessions(&self, rebuild_done_tx: oneshot::Sender<()>) {
+    //Rebuild offline sessions. Returns `Some(reason)` when broker startup must
+    //be aborted (sliding-window timeout ratio exceeded during restore-time
+    //re-authentication).
+    async fn rebuild_offline_sessions(&self) -> Option<String> {
         let now = std::time::Instant::now();
         let mut offline_sessions_count = 0;
+        let auth_handler_registered = self.scx.extends.hook_mgr().has_handler(Type::ClientAuthenticate).await;
+        let subscribe_handler_registered =
+            self.scx.extends.hook_mgr().has_handler(Type::ClientSubscribeCheckAcl).await;
+        let reauth_enabled = self.cfg.reauthorize_on_restore && auth_handler_registered;
+        log::info!(
+            "restore-time re-authorization probe: reauthorize_on_restore={}, timeout={:?}, \
+             ClientAuthenticate handler registered={auth_handler_registered}, \
+             ClientSubscribeCheckAcl handler registered={subscribe_handler_registered}, \
+             concurrency={}, abort_window={}, abort_ratio={}",
+            self.cfg.reauthorize_on_restore,
+            self.cfg.reauthorize_timeout,
+            self.cfg.reauthorize_concurrency,
+            self.cfg.reauth_abort_window,
+            self.cfg.reauth_abort_ratio
+        );
+        if self.cfg.reauthorize_on_restore && !auth_handler_registered {
+            log::info!(
+                "restore-time re-authentication skipped: no enabled ClientAuthenticate handler registered"
+            );
+        }
+        let mut auth_failed_keys: Vec<StoredKey> = Vec::new();
+        let mut producer_aborted = false;
+
+        // Stage A (parallel): per-session `client_authenticate` tasks are
+        // spawned onto a dedicated queue and collected in completion order via
+        // `FuturesUnordered`. Session construction stays on this loop
+        // (memory-bound); failure clearing and timeout accounting happen on
+        // the single result-collection path, so no shared mutable state is
+        // needed. `reauthorize_concurrency = 1` degenerates to the serial
+        // behavior.
+        let reauth_conc = self.cfg.reauthorize_concurrency.max(1);
+        let auth_exec =
+            self.scx.get_exec((SESSION_REAUTH_AUTH_EXEC.0, reauth_conc, SESSION_REAUTH_AUTH_EXEC.2));
+        // Bounded pipeline: keep at most ~2 rounds of in-flight authentications
+        // per worker queued, so drained offline messages are staged in memory
+        // for a bounded number of sessions only.
+        let window_feed = (reauth_conc * 2).max(16);
+        let mut auth_window = TimeoutWindow::new(self.cfg.reauth_abort_window, self.cfg.reauth_abort_ratio);
+        let mut auth_seq = 0usize;
+        let mut pending: HashMap<usize, PendingRebuild> = HashMap::new();
+        let mut in_flight: AuthInFlight = FuturesUnordered::new();
+        // Clones for the result-collection helpers: `iter_mut` holds a mutable
+        // borrow of `stored_session_infos`, so the helpers must not take `&self`.
+        let scx = self.scx.clone();
+        let rebuild_tx = self.rebuild_tx.clone();
+
         for mut entry in self.stored_session_infos.iter_mut() {
             let (_, storeds) = entry.pair_mut();
             if let Some(stored) = storeds.iter_mut().next() {
@@ -764,67 +1089,320 @@ impl StorageHandler {
                 let max_mqueue_len = fitter.max_mqueue_len();
                 let subs = stored.subs.take().map(SessionSubs::from).unwrap_or_else(SessionSubs::new);
 
-                let session = match Session::new(
-                    id.clone(),
-                    self.scx.clone(),
-                    max_mqueue_len,
-                    listen_cfg,
-                    fitter,
-                    None,
-                    max_inflight,
-                    stored.basic.created_at,
-                    stored.basic.conn_info.clone(),
-                    false,
-                    false,
-                    false,
-                    stored.basic.connected_at,
-                    subs,
-                    stored.disconnect_info.take(),
-                    None,
-                )
-                .await
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log::warn!("rebuild session offline message error, create session error, {e}");
-                        continue;
+                let allow_anonymous = listen_cfg.allow_anonymous;
+                let conn_info = stored.basic.conn_info.clone();
+
+                if !reauth_enabled {
+                    // No restore-time re-authentication: build and hand over
+                    // immediately (serial, unchanged semantics).
+                    let staged = PendingRebuild {
+                        id_key: stored.id_key.clone(),
+                        id: id.clone(),
+                        fitter,
+                        listen_cfg: listen_cfg.clone(),
+                        max_inflight,
+                        max_mqueue_len,
+                        subs,
+                        disconnect_info: stored.disconnect_info.take(),
+                        offline_msgs: std::mem::take(&mut stored.offline_messages),
+                        inflight_msgs: std::mem::take(&mut stored.inflight_messages),
+                        in_inflight_pids: stored.in_inflight_pids.clone(),
+                        session_expiry_interval,
+                        created_at: stored.basic.created_at,
+                        connected_at: stored.basic.connected_at,
+                        conn_info,
+                    };
+                    Self::build_and_handover(&scx, &rebuild_tx, staged, None, false).await;
+                    continue;
+                }
+
+                // Stage A: queue the authentication and stage the build data;
+                // the session is constructed when the result is collected.
+                let seq = auth_seq + 1;
+                auth_seq = seq;
+                let task_scx = self.scx.clone();
+                let allow = allow_anonymous;
+                let timeout = self.cfg.reauthorize_timeout;
+                let exec = auth_exec.clone();
+                let task_conn_info = conn_info.clone();
+                let task = async move {
+                    // Cheap Arc clone: the queued future must be 'static.
+                    let fut = task_scx.extends.hook_mgr().client_authenticate(&task_conn_info, allow);
+                    let auth_res = if timeout.is_zero() {
+                        Ok(fut.await)
+                    } else {
+                        match tokio::time::timeout(timeout, fut).await {
+                            Ok(res) => Ok(res),
+                            Err(_) => Err(()),
+                        }
+                    };
+                    match auth_res {
+                        Ok(res) => (seq, AuthOutcome::Authenticated(res)),
+                        Err(_) => (seq, AuthOutcome::TimedOut),
                     }
                 };
-
-                let deliver_queue = session.deliver_queue();
-                for item in stored.offline_messages.drain(..) {
-                    if let Err((f, p)) = deliver_queue.push(item) {
-                        log::warn!("rebuild session offline message error, deliver queue is full, from: {f:?}, publish: {p:?}");
+                in_flight.push(Box::pin(async move {
+                    match exec.spawn(task).result().await {
+                        Ok(outcome) => outcome,
+                        Err(_) => (seq, AuthOutcome::Dropped),
                     }
-                }
+                }));
 
-                let out_inflight = session.out_inflight();
-                for item in stored.inflight_messages.drain(..) {
-                    out_inflight.write().await.push_back(item);
-                }
+                pending.insert(
+                    seq,
+                    PendingRebuild {
+                        id_key: stored.id_key.clone(),
+                        id: id.clone(),
+                        fitter,
+                        listen_cfg: listen_cfg.clone(),
+                        max_inflight,
+                        max_mqueue_len,
+                        subs,
+                        disconnect_info: stored.disconnect_info.take(),
+                        offline_msgs: std::mem::take(&mut stored.offline_messages),
+                        inflight_msgs: std::mem::take(&mut stored.inflight_messages),
+                        in_inflight_pids: stored.in_inflight_pids.clone(),
+                        session_expiry_interval,
+                        created_at: stored.basic.created_at,
+                        connected_at: stored.basic.connected_at,
+                        conn_info,
+                    },
+                );
 
-                // Restore the inbound QoS 2 exchanges awaiting PUBREL so a
-                // retransmission after the restart is not delivered twice
-                // [MQTT-4.3.3-10].
-                if !stored.in_inflight_pids.is_empty() {
-                    session.in_inflight_restore(&stored.in_inflight_pids).await;
-                }
-
-                if let Err(e) = self
-                    .rebuild_tx
-                    .clone()
-                    .send(RebuildChanType::Session(
-                        session,
-                        Duration::from_millis(session_expiry_interval as u64),
-                    ))
-                    .await
-                {
-                    log::error!("rebuild offline sessions error, {e}");
+                // Bounded pipeline: once the window is full, block on one
+                // completion before feeding the next session.
+                if in_flight.len() >= window_feed {
+                    let keep_going = Self::collect_one_auth(
+                        &scx,
+                        &rebuild_tx,
+                        &mut in_flight,
+                        &mut pending,
+                        &mut auth_failed_keys,
+                        &mut auth_window,
+                    )
+                    .await;
+                    if !keep_going {
+                        producer_aborted = true;
+                        break;
+                    }
                 }
             }
         }
-        log::info!("offline_sessions_count: {offline_sessions_count}, cost: {:?}", now.elapsed());
+
+        // Drain the remaining in-flight authentications (also covers the case
+        // where every session fit into the pipeline window).
+        while !producer_aborted && !in_flight.is_empty() {
+            let keep_going = Self::collect_one_auth(
+                &scx,
+                &rebuild_tx,
+                &mut in_flight,
+                &mut pending,
+                &mut auth_failed_keys,
+                &mut auth_window,
+            )
+            .await;
+            if !keep_going {
+                producer_aborted = true;
+            }
+        }
+
+        let (rebuild_done_tx, rebuild_done_rx) = oneshot::channel::<RebuildResult>();
         let _ = self.rebuild_tx.clone().send(RebuildChanType::Done(rebuild_done_tx)).await;
+        let consumer_aborted = match rebuild_done_rx.await {
+            Ok(result) => result.aborted,
+            Err(e) => {
+                log::warn!("restore-time rebuild result channel closed, {e}");
+                false
+            }
+        };
+
+        // Authentication failure / expiry / timeout: no Session was built, so
+        // clean the persisted sled records explicitly here. Per requirement
+        // this cleanup runs even when startup is aborted.
+        let auth_cleared = auth_failed_keys.len();
+        for id_key in auth_failed_keys {
+            let map_key = make_map_stored_key(id_key.as_ref());
+            let list_key = make_list_stored_key(id_key.as_ref());
+            if let Err(e) = self.storage_db.map_remove(map_key).await {
+                log::warn!("restore-time cleanup: remove map error, {e}");
+            }
+            if let Err(e) = self.storage_db.list_remove(list_key).await {
+                log::warn!("restore-time cleanup: remove list error, {e}");
+            }
+        }
+
+        let aborted = producer_aborted || consumer_aborted;
+        log::info!(
+            "offline_sessions_count: {offline_sessions_count}, cost: {:?}, \
+             restore_auth_cleared: {auth_cleared}, producer_aborted: {producer_aborted}, \
+             consumer_aborted: {consumer_aborted}",
+            now.elapsed()
+        );
+        if aborted {
+            // Startup abort makes the server process exit right after this
+            // hook returns; both the explicit map/list removals above and the
+            // `Session::drop` -> on_drop -> delete_from_db chain are async and
+            // sled flushes periodically (~500ms in HighThroughput mode). Wait
+            // one flush window so the cleared sessions are durable before the
+            // process terminates.
+            log::info!(
+                "restore-time abort: waiting {:?} for outstanding session cleanup to flush to storage",
+                ABORT_FLUSH_GRACE
+            );
+            tokio::time::sleep(ABORT_FLUSH_GRACE).await;
+            let reason = format!(
+                "restore-time re-authorization aborted broker startup \
+                 (producer_aborted={producer_aborted}, consumer_aborted={consumer_aborted})"
+            );
+            log::error!("{reason}");
+            Some(reason)
+        } else {
+            None
+        }
+    }
+
+    /// Collect one completed Stage A authentication result: build and hand
+    /// over the session on success, or record the failure and update the
+    /// sliding-window abort monitor. Returns `false` when startup must abort.
+    #[allow(clippy::too_many_arguments)]
+    async fn collect_one_auth(
+        scx: &ServerContext,
+        rebuild_tx: &mpsc::Sender<RebuildChanType>,
+        in_flight: &mut AuthInFlight,
+        pending: &mut HashMap<usize, PendingRebuild>,
+        auth_failed_keys: &mut Vec<StoredKey>,
+        window: &mut TimeoutWindow,
+    ) -> bool {
+        let (seq, outcome) = match in_flight.next().await {
+            Some(result) => result,
+            None => return true,
+        };
+        let staged = match pending.remove(&seq) {
+            Some(staged) => staged,
+            None => return true,
+        };
+        match outcome {
+            AuthOutcome::Authenticated((ack, superuser, auth_info)) => {
+                window.push(false);
+                if !ack.success() {
+                    log::warn!(
+                        "{:?} restore-time authentication failed ({ack:?}); clearing offline session",
+                        staged.id
+                    );
+                    auth_failed_keys.push(staged.id_key);
+                    return true;
+                }
+                Self::build_and_handover(scx, rebuild_tx, staged, auth_info, superuser).await;
+                true
+            }
+            AuthOutcome::TimedOut | AuthOutcome::Dropped => {
+                // Always clear the timed-out session, including the one whose
+                // outcome trips the abort window (the serial path pushed the
+                // key before checking the consecutive-timeout threshold).
+                auth_failed_keys.push(staged.id_key);
+                if window.push(true) {
+                    log::error!(
+                        "restore-time authentication timed out {}/{} times within the sliding window \
+                         (window={}, ratio={}); aborting broker startup",
+                        window.timeouts,
+                        window.ring.len(),
+                        window.window,
+                        window.ratio
+                    );
+                    return false;
+                }
+                log::warn!(
+                    "{:?} restore-time authentication denied or timed out; clearing offline session",
+                    staged.id
+                );
+                true
+            }
+        }
+    }
+
+    /// Build the offline `Session` from staged data and hand it over to the
+    /// consumer runtime (queue restoration included). Mirrors the original
+    /// serial producer body.
+    async fn build_and_handover(
+        scx: &ServerContext,
+        rebuild_tx: &mpsc::Sender<RebuildChanType>,
+        staged: PendingRebuild,
+        auth_info: Option<AuthInfo>,
+        superuser: Superuser,
+    ) {
+        let PendingRebuild {
+            id,
+            fitter,
+            listen_cfg,
+            max_inflight,
+            max_mqueue_len,
+            subs,
+            disconnect_info,
+            offline_msgs,
+            inflight_msgs,
+            in_inflight_pids,
+            session_expiry_interval,
+            created_at,
+            connected_at,
+            conn_info,
+            ..
+        } = staged;
+
+        let session = match Session::new(
+            id.clone(),
+            scx.clone(),
+            max_mqueue_len,
+            listen_cfg,
+            fitter,
+            auth_info,
+            max_inflight,
+            created_at,
+            conn_info,
+            false,
+            superuser,
+            false,
+            connected_at,
+            subs,
+            disconnect_info,
+            None,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("rebuild session offline message error, create session error, {e}");
+                return;
+            }
+        };
+
+        let deliver_queue = session.deliver_queue();
+        for item in offline_msgs {
+            if let Err((f, p)) = deliver_queue.push(item) {
+                log::warn!(
+                    "rebuild session offline message error, deliver queue is full, from: {f:?}, publish: {p:?}"
+                );
+            }
+        }
+
+        let out_inflight = session.out_inflight();
+        for item in inflight_msgs {
+            out_inflight.write().await.push_back(item);
+        }
+
+        // Restore the inbound QoS 2 exchanges awaiting PUBREL so a
+        // retransmission after the restart is not delivered twice
+        // [MQTT-4.3.3-10].
+        if !in_inflight_pids.is_empty() {
+            session.in_inflight_restore(&in_inflight_pids).await;
+        }
+
+        if let Err(e) = rebuild_tx
+            .clone()
+            .send(RebuildChanType::Session(session, Duration::from_millis(session_expiry_interval as u64)))
+            .await
+        {
+            log::error!("rebuild offline sessions error, {e}");
+        }
     }
 }
 
@@ -839,9 +1417,10 @@ impl Handler for StorageHandler {
                     self.cfg.storage.typ,
                     self.stored_session_infos.len()
                 );
-                let (rebuild_done_tx, rebuild_done_rx) = oneshot::channel::<()>();
-                self.rebuild_offline_sessions(rebuild_done_tx).await;
-                let _ = rebuild_done_rx.await;
+                if let Some(reason) = self.rebuild_offline_sessions().await {
+                    log::error!("BeforeStartup aborting broker startup: {reason}");
+                    return (false, Some(HookResult::StartupAbort(reason)));
+                }
                 log::info!("BeforeStartup rebuild total cost: {:?}", now.elapsed());
             }
             _ => {

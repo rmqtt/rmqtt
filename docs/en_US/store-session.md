@@ -56,6 +56,30 @@ storage.redis-cluster.prefix = "session-{node}"
 ##Set to "0s" to disable.
 ##Default: "15s"
 #backend_timeout = "15s"
+
+##Re-authorize persisted subscriptions against the current ACL rules when
+##offline sessions are rebuilt at startup. Denied subscriptions are pruned
+##before they are registered in the router. Set to false to keep the legacy
+##behavior (persisted subscriptions survive an ACL rule change).
+##Default: true
+#reauthorize_on_restore = true
+
+##Per-subscription timeout for the restore-time ACL check. A timed-out check
+##drops that session (unified reset). Set to "0s" to disable the timeout.
+##Default: "5s"
+#reauthorize_timeout = "5s"
+
+##Parallelism of the restore-time re-authorization (worker count of the
+##dedicated queues running the per-session authentication and the
+##per-subscription ACL check). Default: CPU core count × 2. Set to 1 to
+##restore the serial behavior.
+#reauthorize_concurrency = 40
+
+##Sliding-window abort rule: when the timeout ratio over the last
+##`reauth_abort_window` completed outcomes reaches `reauth_abort_ratio`,
+##broker startup is aborted. Defaults: 100 / 0.3.
+#reauth_abort_window = 100
+#reauth_abort_ratio = 0.3
 ```
 
 Currently, three storage engines are supported: "sled," "redis," and "redis-cluster." "sled" is stored locally, requiring 
@@ -64,6 +88,8 @@ Prefix configuration enables different rmqtt nodes to use the same Redis storage
 the current node identifier.
 
 The Circuit Breaker parameters (failure rate threshold, sliding window type/size, minimum calls, OPEN duration, slow call threshold, etc.) are inherited from the global `[circuit_breaker]` section in `rmqtt.toml`. Only the backend storage operation timeout can be overridden via `backend_timeout` (default: `"15s"`, set to `"0s"` to disable).
+
+`reauthorize_on_restore` (default: `true`) re-authenticates the persisted connection and re-checks the persisted subscriptions against the current ACL rules when offline sessions are rebuilt at startup; any denied or timed-out check drops the whole session (unified reset) before it reaches the router. Checks run in parallel (`reauthorize_concurrency`, default CPU cores × 2; `1` restores the serial behavior); `reauthorize_timeout` (default: `"5s"`, `"0s"` to disable) bounds each check, and a sliding window aborts broker startup once the timeout ratio over the last `reauth_abort_window` (default `100`) outcomes reaches `reauth_abort_ratio` (default `0.3`).
 
 
 By default, this plugin is not enabled. To activate it, you must add the `rmqtt-session-storage` entry to the

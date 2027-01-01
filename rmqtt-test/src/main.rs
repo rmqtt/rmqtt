@@ -487,6 +487,8 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::dollar_topics::*;
     use tests::functional::empty_clientid_cleansession0_v311::*;
     use tests::functional::flapping_v311::*;
+    use tests::functional::issue558_post_fix_expectations_v311::*;
+    use tests::functional::issue558_restore_extra_v311::*;
     use tests::functional::issue571_acl_matcher::*;
     use tests::functional::issue573_sei0_takeover::*;
     use tests::functional::issue575_stray_puback_v311::*;
@@ -861,6 +863,14 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(Issue571UserEqAllIsLiteralV311Test);
     suite.add(Issue571DenyIgnoresPasswordSuperuserV311Test);
     suite.add(Issue571EmptyEqMatchesEmptyUsernameV311Test);
+    // Issue #558 (MQTT 3.1.1 angle): a persisted CleanSession=0 shared
+    // subscription is rebuilt without an ACL check and survives a restart onto
+    // the revoked rule set. Same fixtures as the v5 restore cases.
+    suite.add(Issue558RestoredSharedMemberSurvivesRevocationV311Test);
+    // Issue #558 post-fix expectation (parallel, normal assertion): after
+    // restore-time re-authorization the revoked CleanSession=0 shared
+    // subscription must be pruned (bob=0, alice=4). Fails until the fix lands.
+    suite.add(Issue558ExpectedRestoredSharedMemberDeniedV311Test);
     suite
 }
 
@@ -1224,6 +1234,12 @@ fn build_functional_v5_suite() -> TestSuite {
     // Issue #558: shared-group membership vs ACL revocation, on the two
     // `configs/issue558-acl-*` fixtures (own ports 1911 / 1912).
     use tests::functional::issue558_acl_shared_v5::*;
+    use tests::functional::issue558_auth_plugins_v5::*;
+    use tests::functional::issue558_post_fix_expectations_v5::*;
+    use tests::functional::issue558_queue_gauge_v5::*;
+    use tests::functional::issue558_restore_disabled_v5::*;
+    use tests::functional::issue558_restore_extra_v5::*;
+    use tests::functional::issue558_restore_placeholder_v5::*;
     use tests::functional::issue558_restore_shared_v5::*;
     use tests::functional::issue558_shared_revocation_v5::*;
     // External security report (2026-12-04), same fixtures as the v3.1.1
@@ -1493,6 +1509,80 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(Issue558RevokedMemberSplitsSharedLoadV5Test);
     suite.add(Issue558RevokedOfflineMemberBanksSharedMessagesV5Test);
     suite.add(Issue558CleanStartReconnectDropsStaleSharedMemberV5Test);
+    // Issue #558, extra restore angles: a plain (non-shared) persisted
+    // subscription survives revocation too; a mixed restored session must
+    // prune only the denied filter and keep the still-authorized one; and an
+    // authorized restored shared member must keep receiving across a restart
+    // with unchanged rules (positive control for restore-time reauth).
+    suite.add(Issue558RestoredPlainSubscriptionSurvivesRevocationV5Test);
+    suite.add(Issue558RestoredMixedSubscriptionsDeniedResetsSessionV5Test);
+    suite.add(Issue558AuthorizedRestoredSharedMemberKeepsReceivingV5Test);
+    // Issue #558 post-fix expectations (parallel normal assertions, failing
+    // until restore-time re-authorization lands): the five restore scenarios
+    // asserted as the desired end state (bob=0 / carol=4 / no offline bank /
+    // per-subscription pruning). Do not mark these ExpectedFail - they are the
+    // acceptance gate for the fix.
+    suite.add(Issue558ExpectedRestoredSharedMemberDeniedV5Test);
+    suite.add(Issue558ExpectedRevokedMemberStopsStealingSharedLoadV5Test);
+    suite.add(Issue558ExpectedRevokedOfflineMemberBanksNothingV5Test);
+    suite.add(Issue558ExpectedRestoredPlainSubscriptionDeniedV5Test);
+    suite.add(Issue558ExpectedMixedSessionDeniedResetsSessionV5Test);
+    // Issue #558 option A precondition: ACL placeholders (`%c`/`%u`) must be
+    // evaluated lazily on restore. Positive control: erin's authorized
+    // `dev/%c/%u/#` restored subscription keeps receiving 4/4 (green today and
+    // must stay green). Reproduction + parallel post-fix expectation: frank's
+    // revoked placeholder subscription still delivers 4/4 today and must be
+    // pruned to 0/4. Fixtures: configs/issue558-restore-{granted,revoked}.
+    suite.add(Issue558PlaceholderAuthorizedRestoredMemberKeepsReceivingV5Test);
+    suite.add(Issue558PlaceholderRevokedRestoredMemberSurvivesRevocationV5Test);
+    suite.add(Issue558ExpectedPlaceholderRevokedMemberDeniedV5Test);
+    // Issue #558 option A escape hatch: `reauthorize_on_restore = false` on
+    // the revoked rules must restore the legacy leak (bob still receives 4/4)
+    // while fresh SUBSCRIBE stays refused. Fixture:
+    // configs/issue558-restore-disabled (same sled store and MQTT port).
+    suite.add(Issue558ReauthDisabledKeepsStaleMemberV5Test);
+    // Issue #558 restore with auth_info == None / auth plugins behaving as
+    // the ACL source (rmqtt-acl disabled in their fixtures):
+    //   auth-http AuthInfo from the auth response (expected post-fix red),
+    //   auth-http http_acl_req fallback (expected green),
+    //   auth-http auth-only without any ACL data (over-pruning control),
+    //   auth-jwt claim ACL with rotated secret (expected post-fix red),
+    //   auth-jwt authorized control, and no-ACL-handler control.
+    //   Additional auth_info=None / credential-change angles:
+    //   auth-http credential revoked at restore (expected post-fix red),
+    //   auth-http AuthInfo expired at restore (expected post-fix red),
+    //   auth-http mixed subscriptions partial revocation (expected post-fix
+    //   red), and auth-jwt reconnect with a fresh reduced-privilege token
+    //   under the same signing key (open resume-time gap, red).
+    suite.add(Issue558AuthHttpAuthInfoRevokedRestoredMemberDeniedV5Test);
+    suite.add(Issue558AuthHttpHttpAclDeniedRestoredMemberDeniedV5Test);
+    suite.add(Issue558AuthHttpAuthOnlyRestoredMemberKeepsReceivingV5Test);
+    suite.add(Issue558AuthJwtRevokedRestoredMemberDeniedV5Test);
+    suite.add(Issue558AuthJwtAuthorizedRestoredMemberKeepsReceivingV5Test);
+    suite.add(Issue558NoAclHandlerRestoredMemberKeepsReceivingV5Test);
+    suite.add(Issue558AuthHttpCredentialsRevokedRestoredSessionDeniedV5Test);
+    suite.add(Issue558AuthHttpExpiredAuthInfoRestoredSessionDeniedV5Test);
+    suite.add(Issue558AuthHttpMixedSubscriptionsDeniedResetsSessionV5Test);
+    suite.add(Issue558AuthJwtResumedWithReducedTokenStillReceivesV5Test);
+    // Issue #558 restore-time timeout / consecutive-timeout abort, AuthInfo
+    // priority, JWT exp expiry and D4-C resume re-checks.
+    // Fixture: configs/issue558-auth-http-timeout (MQTT 1947 / gRPC 5458 /
+    // mock 19062, reauthorize_timeout = 300ms).
+    suite.add(Issue558AuthHttpAuthTimeoutClearsRestoredSessionV5Test);
+    suite.add(Issue558AuthHttpSubscribeAclTimeoutClearsRestoredSessionV5Test);
+    suite.add(Issue558ReauthTwoTimeoutsDoNotAbortStartupV5Test);
+    suite.add(Issue558ReauthThreeConsecutiveTimeoutsAbortStartupV5Test);
+    suite.add(Issue558ReauthThreeConsecutiveAuthTimeoutsAbortStartupV5Test);
+    suite.add(Issue558AuthHttpAuthInfoWinsOverHttpAclV5Test);
+    suite.add(Issue558AuthJwtExpiredTokenRestoredSessionDeniedV5Test);
+    suite.add(Issue558AuthJwtResumeMixedResetDropsSessionV5Test);
+    suite.add(Issue558AuthHttpResumeReducedAclResetsSessionV5Test);
+    // Issue #558: a restored session dropped by restore-time re-auth must
+    // release the `message_queues` gauge for offline messages already loaded
+    // into its deliver queue (`Queue::drop` -> `on_pop_fn`).
+    // Fixture: configs/issue558-queue-gauge (MQTT 1948 / gRPC 5459 /
+    // mock 19063 / HTTP API 6073).
+    suite.add(Issue558RestoredDroppedSessionReleasesMessageQueueGaugeV5Test);
     // External security report (2026-12-04): the `%c` case over MQTT 5.0 and
     // the takeover pair (`0x87` NotAuthorized on refusal). Same fixtures as
     // the v3.1.1 cases: configs/issue-acl-placeholder/ (1914) and

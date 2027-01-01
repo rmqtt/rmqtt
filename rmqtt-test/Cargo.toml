@@ -56,3 +56,10 @@ pulsar = "=6.9.0"
 tower = { workspace = true }
 tower-resilience-circuitbreaker = { workspace = true }
 rmqtt-conf = { workspace = true }
+jsonwebtoken.workspace = true
+# `storage_reload_stress` bin: generate sled snapshots using the exact same
+# storage abstraction and public types as `rmqtt-session-storage`.
+rmqtt = { workspace = true, features = ["full"] }
+rmqtt-storage = { workspace = true, features = ["sled", "redb", "redis", "redis-cluster"] }
+postcard.workspace = true
+sled = "0.34.7"

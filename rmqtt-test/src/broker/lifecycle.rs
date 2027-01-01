@@ -4,6 +4,7 @@
 //! and provides health checking. All operations are synchronous
 //! to avoid nested runtime issues when called from within tests.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::Child;
@@ -47,6 +48,22 @@ const DEFAULT_BROKER_ADDR: &str = "127.0.0.1:1883";
 /// Default (self-contained) broker config, relative to the workspace root
 const DEFAULT_CONFIG_REL: &str = "rmqtt-test/configs/default/rmqtt.toml";
 
+/// Default startup health-check timeout (seconds).
+const DEFAULT_STARTUP_TIMEOUT_SECS: u64 = 60;
+
+/// Resolve the default startup timeout: `RMQTT_TEST_STARTUP_TIMEOUT_SECS` when
+/// set, otherwise [`DEFAULT_STARTUP_TIMEOUT_SECS`]. Stress runs that restore
+/// tens of thousands of sessions can override it here without changing the
+/// harness CLI.
+fn default_startup_timeout() -> Duration {
+    let secs = std::env::var("RMQTT_TEST_STARTUP_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_STARTUP_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
 /// Broker process manager (synchronous)
 pub struct BrokerProcess {
     /// Path to the broker binary
@@ -55,6 +72,12 @@ pub struct BrokerProcess {
     addr: String,
     /// Config file path (optional)
     config_path: Option<PathBuf>,
+    /// Health-check timeout for `start()` (default 60s, configurable for stress runs)
+    startup_timeout: Duration,
+    /// Optional file to redirect the broker's stdout/stderr into instead of
+    /// piping to `spawn_output_drain`. Stress runs need the log on disk to
+    /// parse stage timings without pipe-backpressure interference.
+    log_file: Option<PathBuf>,
     /// The running child process
     child: Option<Child>,
 }
@@ -69,12 +92,36 @@ impl BrokerProcess {
         let binary_path = Self::find_binary(workspace_root.as_deref());
         let config_path =
             workspace_root.as_ref().map(|root| root.join(DEFAULT_CONFIG_REL)).filter(|p| p.exists());
-        Self { binary_path, addr: DEFAULT_BROKER_ADDR.to_string(), config_path, child: None }
+        Self {
+            binary_path,
+            addr: DEFAULT_BROKER_ADDR.to_string(),
+            config_path,
+            startup_timeout: default_startup_timeout(),
+            log_file: None,
+            child: None,
+        }
     }
 
     /// Create with a specific binary path and address
     pub fn with_config(binary_path: PathBuf, addr: String, config_path: Option<PathBuf>) -> Self {
-        Self { binary_path, addr, config_path, child: None }
+        Self {
+            binary_path,
+            addr,
+            config_path,
+            startup_timeout: default_startup_timeout(),
+            log_file: None,
+            child: None,
+        }
+    }
+
+    /// Override the startup health-check timeout.
+    pub fn set_startup_timeout(&mut self, timeout: Duration) {
+        self.startup_timeout = timeout;
+    }
+
+    /// Redirect the broker's stdout/stderr to a file instead of tracing drain.
+    pub fn set_log_file(&mut self, path: Option<PathBuf>) {
+        self.log_file = path;
     }
 
     /// Find the broker binary
@@ -99,8 +146,16 @@ impl BrokerProcess {
         PathBuf::from("rmqttd")
     }
 
-    /// Start the broker process (synchronous)
+    /// Start the broker process (synchronous): spawn + wait for health.
     pub fn start(&mut self) -> Result<(), anyhow::Error> {
+        self.spawn()?;
+        self.wait_startup(self.startup_timeout)
+    }
+
+    /// Spawn the broker child process without waiting for it to become healthy.
+    /// Callers that need to sample the live process during startup (e.g.
+    /// `storage_reload_stress`) pair this with [`Self::wait_startup`].
+    pub fn spawn(&mut self) -> Result<(), anyhow::Error> {
         if self.child.is_some() {
             warn!("Broker already running, skipping start");
             return Ok(());
@@ -125,7 +180,17 @@ impl BrokerProcess {
         }
 
         let mut cmd = std::process::Command::new(&self.binary_path);
-        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let drain_pipes = if let Some(ref log_path) = self.log_file {
+            if let Some(parent) = log_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = File::create(log_path)?;
+            cmd.stdout(std::process::Stdio::from(file.try_clone()?)).stderr(std::process::Stdio::from(file));
+            false
+        } else {
+            cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            true
+        };
         // The broker resolves its log level as
         // `EnvFilter::try_from_default_env().unwrap_or_else(|| EnvFilter::new(cfg.level))`
         // (`rmqtt-bin/src/logger.rs`), i.e. an ambient `RUST_LOG` silently wins
@@ -149,25 +214,68 @@ impl BrokerProcess {
         // disk. `take()` detaches them from the child handle so the drain
         // threads own the read ends and exit on EOF when the broker is
         // stopped or killed.
-        if let Some(child) = self.child.as_mut() {
-            if let Some(stdout) = child.stdout.take() {
-                spawn_output_drain(stdout, "stdout");
-            }
-            if let Some(stderr) = child.stderr.take() {
-                spawn_output_drain(stderr, "stderr");
+        if drain_pipes {
+            if let Some(child) = self.child.as_mut() {
+                if let Some(stdout) = child.stdout.take() {
+                    spawn_output_drain(stdout, "stdout");
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    spawn_output_drain(stderr, "stderr");
+                }
             }
         }
 
-        // Wait for broker to become healthy. The timeout is generous (60s):
-        // sled-backed configs (session-sled / *-stress) can take a while to
-        // load offline sessions on startup when the sled has grown large.
-        let healthy = self.wait_healthy(Duration::from_secs(60));
+        Ok(())
+    }
+
+    /// Wait for the spawned broker to become healthy, or fail fast on an early
+    /// process exit (e.g. issue #558 3 consecutive restore auth timeouts).
+    pub fn wait_startup(&mut self, timeout: Duration) -> Result<(), anyhow::Error> {
+        self.wait_startup_until(timeout, || true)
+    }
+
+    /// Like [`Self::wait_startup`], but only reports success once `done`
+    /// returns true as well. `rmqttd` binds its listeners before running
+    /// `BeforeStartup` hooks, so a pure TCP health check can succeed while
+    /// session-storage restore is still in progress (or about to abort startup).
+    pub fn wait_startup_until(
+        &mut self,
+        timeout: Duration,
+        done: impl Fn() -> bool,
+    ) -> Result<(), anyhow::Error> {
+        let deadline = std::time::Instant::now() + timeout;
+        let check_interval = Duration::from_millis(200);
+        let mut healthy = false;
+        let mut exit_status = None;
+        loop {
+            if let Some(child) = self.child.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        exit_status = Some(status);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => warn!("broker try_wait failed: {e}"),
+                }
+            }
+            if health_check_sync(&self.addr, Duration::from_secs(2)) && done() {
+                healthy = true;
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(check_interval);
+        }
         if healthy {
             info!("Broker is healthy at {}", self.addr);
             Ok(())
+        } else if let Some(status) = exit_status {
+            self.child = None;
+            Err(anyhow::anyhow!("broker exited during startup (status: {status})"))
         } else {
             let _ = self.kill();
-            Err(anyhow::anyhow!("broker failed to become healthy within timeout"))
+            Err(anyhow::anyhow!("broker failed to become healthy within {:?}", timeout))
         }
     }
 
@@ -277,6 +385,11 @@ impl BrokerProcess {
     /// Check if the broker process is running
     pub fn is_running(&self) -> bool {
         self.child.is_some()
+    }
+
+    /// OS process id of the running broker (for resource sampling).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(|c| c.id())
     }
 }
 

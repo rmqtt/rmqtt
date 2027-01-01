@@ -126,11 +126,22 @@ pub trait HookManager: Sync + Send {
     /// and start/stop them in batch.
     fn register(&self) -> Box<dyn Register>;
 
+    /// Whether at least one enabled handler is registered for the hook type.
+    ///
+    /// Lets startup-time code (e.g. restore-time re-authorization) skip work
+    /// when a hook type has no handler, instead of executing the whole chain
+    /// per session only to receive `None`.
+    async fn has_handler(&self, _t: Type) -> bool {
+        false
+    }
+
     /// Triggered before the server starts accepting connections.
     ///
     /// Hook handlers can perform one-time initialization that must
-    /// complete before the broker begins operation.
-    async fn before_startup(&self);
+    /// complete before the broker begins operation. A handler can abort
+    /// startup by returning `HookResult::StartupAbort(reason)`; the error
+    /// propagates out of `MqttServer::run` so no listener is started.
+    async fn before_startup(&self) -> Result<()>;
 
     /// Triggered when a CONNECT packet is received from a client, before the
     /// client is authenticated.
@@ -589,6 +600,9 @@ impl Parameter<'_> {
 /// be treated as "no modification" by convention.
 #[derive(Debug)]
 pub enum HookResult {
+    /// A `BeforeStartup` hook asks the server to abort startup; the string is
+    /// surfaced as the startup error. The broker never starts its listeners.
+    StartupAbort(String),
     /// A refusal a `ClientConnect` hook asks for; the broker maps it to the
     /// reason code the Client's protocol version defines.
     ConnectRefuse(ConnectRefuse),
@@ -714,8 +728,21 @@ impl HookManager for DefaultHookManager {
     }
 
     #[inline]
-    async fn before_startup(&self) {
-        self.exec(Type::BeforeStartup, Parameter::BeforeStartup).await;
+    async fn has_handler(&self, t: Type) -> bool {
+        if let Some(type_handlers) = self.handlers.get(&t).map(|h| (*h.value()).clone()) {
+            let type_handlers = type_handlers.read().await;
+            type_handlers.values().any(|entry| entry.enabled)
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    async fn before_startup(&self) -> Result<()> {
+        match self.exec(Type::BeforeStartup, Parameter::BeforeStartup).await {
+            Some(HookResult::StartupAbort(reason)) => Err(anyhow!(reason)),
+            _ => Ok(()),
+        }
     }
 
     #[inline]
@@ -1188,5 +1215,50 @@ mod tests {
             manager.client_connect(&connect_info()).await,
             Some(ConnectRefuse::ConnectionRateExceeded)
         );
+    }
+
+    /// Stands in for a startup handler (e.g. restore-time re-authorization)
+    /// that aborts broker startup.
+    struct AbortStartupHandler;
+
+    #[async_trait]
+    impl Handler for AbortStartupHandler {
+        async fn hook(&self, param: &Parameter, _acc: Option<HookResult>) -> ReturnType {
+            match param {
+                Parameter::BeforeStartup => {
+                    (false, Some(HookResult::StartupAbort("restore startup abort test".to_owned())))
+                }
+                _ => (true, None),
+            }
+        }
+    }
+
+    async fn startup_manager_with(handlers: Vec<(Priority, Box<dyn Handler>)>) -> DefaultHookManager {
+        let manager = DefaultHookManager::new();
+        let register = manager.register();
+        for (priority, handler) in handlers {
+            register.add_priority(Type::BeforeStartup, priority, handler).await;
+        }
+        register.start().await;
+        manager
+    }
+
+    #[tokio::test]
+    async fn before_startup_succeeds_when_nothing_is_registered() {
+        let manager = startup_manager_with(Vec::new()).await;
+        assert!(manager.before_startup().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn before_startup_succeeds_when_handlers_only_observe() {
+        let manager = startup_manager_with(vec![(0, Box::new(ObserveHandler))]).await;
+        assert!(manager.before_startup().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn before_startup_propagates_startup_abort() {
+        let manager = startup_manager_with(vec![(0, Box::new(AbortStartupHandler))]).await;
+        let err = manager.before_startup().await.unwrap_err();
+        assert!(err.to_string().contains("restore startup abort test"));
     }
 }
