@@ -269,6 +269,9 @@ pub struct ListenerInner {
     )]
     pub max_qos_allowed: QoS,
 
+    /// Maximum subscription topic levels; `0` means no additional limit.
+    /// The built-in hard ceiling of 200 levels always applies (larger values
+    /// are clamped to 200).
     #[serde(default = "ListenerInner::max_topic_levels_default")]
     pub max_topic_levels: usize,
 

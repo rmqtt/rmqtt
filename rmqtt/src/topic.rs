@@ -67,6 +67,27 @@ fn is_metadata<T: AsRef<str>>(s: T) -> bool {
     s.as_ref().starts_with('$')
 }
 
+/// Hard ceiling on the number of levels in a topic name or topic filter.
+///
+/// MQTT itself bounds a topic string to 65,535 bytes (§1.5.4), which allows
+/// tens of thousands of levels. The subscription trie (`trie.rs`) and the
+/// retained-message tree (`retain.rs`) recurse once per level, so an
+/// unbounded topic can overflow a worker stack and abort the broker. This
+/// ceiling bounds every recursive walk; it applies even when a listener
+/// configures `max_topic_levels = 0`, and a larger configured value is
+/// clamped to it. Mosquitto adopted the same ceiling for its equivalent
+/// flaw (CVE-2019-11779).
+pub const MAX_TOPIC_LEVELS: usize = 200;
+
+/// Number of levels in a topic name or filter (`/` separators + 1).
+///
+/// Matches the number of elements `Topic::from_str` would produce: an empty
+/// string is one `Blank` level and `"a/"` / `"/a"` have two levels each.
+#[inline]
+pub fn topic_level_count(topic: &str) -> usize {
+    topic.bytes().filter(|&b| b == b'/').count() + 1
+}
+
 /// Errors that may occur during MQTT topic parsing or validation.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TopicError {
@@ -74,6 +95,8 @@ pub enum TopicError {
     InvalidTopic(String),
     /// A specific level within the topic is invalid.
     InvalidLevel(String),
+    /// The topic has more levels than [`MAX_TOPIC_LEVELS`] allows.
+    TooManyLevels { levels: usize, max: usize },
 }
 
 impl fmt::Display for TopicError {
@@ -84,6 +107,9 @@ impl fmt::Display for TopicError {
             }
             TopicError::InvalidLevel(s) => {
                 write!(f, "InvalidLevel({s})")
+            }
+            TopicError::TooManyLevels { levels, max } => {
+                write!(f, "TooManyLevels({levels}, max {max})")
             }
         }
     }
@@ -213,8 +239,24 @@ macro_rules! matches {
 ///
 /// Topics are split on `/` delimiters and validated according to MQTT v3.1.1/v5.0
 /// specification rules for wildcards and system-level isolation.
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Clone, Hash, Serialize, Deserialize)]
+#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Clone, Hash, Serialize)]
 pub struct Topic(Vec<Level>);
+
+impl<'de> Deserialize<'de> for Topic {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let levels = Vec::<Level>::deserialize(deserializer)?;
+        if levels.len() > MAX_TOPIC_LEVELS {
+            return Err(<D::Error as serde::de::Error>::custom(format!(
+                "topic has {} levels, max is {MAX_TOPIC_LEVELS}",
+                levels.len()
+            )));
+        }
+        Ok(Topic(levels))
+    }
+}
 
 impl Topic {
     /// Return a reference to the underlying vector of topic levels.
@@ -384,6 +426,8 @@ fn covers_levels(rule: &[Level], requested: &[Level], depth: usize) -> bool {
 /// [MQTT-3.3.2-2]. The name is also a UTF-8 Encoded String, so it must be at
 /// least one character long ([MQTT-4.7.3-1]), must not contain U+0000, and must
 /// fit in the 65535 bytes its two-byte length prefix can express (§1.5.4).
+/// It is also capped at [`MAX_TOPIC_LEVELS`] levels so every recursive tree
+/// walk over the name stays stack-safe.
 ///
 /// Blank levels are *not* rejected: `a//b` and `/` are legal names — only a
 /// wholly empty name is illegal.
@@ -400,7 +444,10 @@ fn covers_levels(rule: &[Level], requested: &[Level], depth: usize) -> bool {
 #[inline]
 pub fn is_valid_topic_name<T: AsRef<str>>(topic: T) -> bool {
     let topic = topic.as_ref();
-    !topic.is_empty() && topic.len() <= u16::MAX as usize && !topic.contains(['+', '#', '\0'])
+    !topic.is_empty()
+        && topic.len() <= u16::MAX as usize
+        && !topic.contains(['+', '#', '\0'])
+        && topic_level_count(topic) <= MAX_TOPIC_LEVELS
 }
 
 /// The `$share/<ShareName>/<TopicFilter>` prefix of a shared subscription
@@ -645,6 +692,10 @@ impl FromStr for Topic {
 
     #[inline]
     fn from_str(s: &str) -> Result<Self, TopicError> {
+        let levels = topic_level_count(s);
+        if levels > MAX_TOPIC_LEVELS {
+            return Err(TopicError::TooManyLevels { levels, max: MAX_TOPIC_LEVELS });
+        }
         s.split('/').map(Level::from_str).collect::<Result<Vec<_>, TopicError>>().map(Topic).and_then(
             |topic| {
                 if topic.is_valid() {
@@ -775,6 +826,63 @@ mod tests {
         // use `is_shared_subscription` rather than relying on this predicate.
         assert!(is_valid_topic_filter("$share/g/a/b/#"));
         assert!(is_valid_topic_filter("$share//a"));
+    }
+
+    /// A topic name or filter is capped at [`MAX_TOPIC_LEVELS`] levels; a
+    /// 10,000-slash filter once overflowed the trie recursion and aborted the
+    /// broker (stack overflow).
+    #[test]
+    fn test_topic_level_ceiling() {
+        let levels = |n: usize| vec!["a"; n].join("/");
+        let at_limit = levels(MAX_TOPIC_LEVELS);
+        let over_limit = levels(MAX_TOPIC_LEVELS + 1);
+
+        assert_eq!(topic_level_count(""), 1);
+        assert_eq!(topic_level_count("a/"), 2);
+        assert_eq!(topic_level_count(&at_limit), MAX_TOPIC_LEVELS);
+
+        assert!(Topic::from_str(&at_limit).is_ok(), "{MAX_TOPIC_LEVELS} levels must parse");
+        assert_eq!(
+            Topic::from_str(&over_limit),
+            Err(TopicError::TooManyLevels { levels: MAX_TOPIC_LEVELS + 1, max: MAX_TOPIC_LEVELS })
+        );
+        assert!(Topic::from_str(&"/".repeat(MAX_TOPIC_LEVELS - 1)).is_ok());
+        assert_eq!(
+            Topic::from_str(&"/".repeat(MAX_TOPIC_LEVELS)),
+            Err(TopicError::TooManyLevels { levels: MAX_TOPIC_LEVELS + 1, max: MAX_TOPIC_LEVELS })
+        );
+
+        assert!(is_valid_topic_name(&at_limit));
+        assert!(!is_valid_topic_name(&over_limit));
+        assert!(is_valid_topic_filter(&at_limit));
+        assert!(!is_valid_topic_filter(&over_limit));
+        // The `$share/<group>/` prefix is routing metadata, not part of the
+        // filter stored in the trie, so it does not consume the level budget.
+        assert!(is_valid_subscription_filter(format!("$share/g/{at_limit}")));
+        assert!(!is_valid_subscription_filter(format!("$share/g/{over_limit}")));
+
+        // The exact reproducer from the security report: 10,000 slashes =
+        // 10,001 levels.
+        let deep = "/".repeat(10_000);
+        assert_eq!(
+            Topic::from_str(&deep),
+            Err(TopicError::TooManyLevels { levels: 10_001, max: MAX_TOPIC_LEVELS })
+        );
+        assert!(!is_valid_topic_name(&deep));
+        assert!(!is_valid_topic_filter(&deep));
+    }
+
+    /// `Deserialize` must enforce the same ceiling as `FromStr`: persisted or
+    /// forwarded topics cannot bypass the parse-time guard.
+    #[test]
+    fn test_topic_deserialize_enforces_level_ceiling() {
+        let at_limit = vec![Level::Blank; MAX_TOPIC_LEVELS];
+        let at_bytes = postcard::to_stdvec(&at_limit).expect("serialize at-limit levels");
+        assert!(postcard::from_bytes::<Topic>(&at_bytes).is_ok());
+
+        let over_limit = vec![Level::Blank; MAX_TOPIC_LEVELS + 1];
+        let over_bytes = postcard::to_stdvec(&over_limit).expect("serialize over-limit levels");
+        assert!(postcard::from_bytes::<Topic>(&over_bytes).is_err());
     }
 
     #[test]

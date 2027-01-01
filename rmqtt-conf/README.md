@@ -130,7 +130,7 @@ Fields via `Deref<Target = ListenerInner>`:
 | `mqueue_rate_limit` | `(NonZeroU32, Duration)` | `(MAX, 1s)` | Queue rate (burst, period) |
 | `max_clientid_len` | `usize` | `65535` | Max ClientId length |
 | `max_qos_allowed` | `QoS` | `2` (ExactlyOnce) | Max allowed QoS level |
-| `max_topic_levels` | `usize` | `0` (unlimited) | Max topic levels |
+| `max_topic_levels` | `usize` | `0` (no additional limit; hard ceiling 200) | Max topic levels for subscriptions; values above 200 are clamped to 200 |
 | `session_expiry_interval` | `Duration` | `7200s` | Session expiry |
 | `max_session_expiry_interval` | `Duration` | `0` | Max session expiry client can request |
 | `message_retry_interval` | `Duration` | `30s` | QoS msg retry interval |

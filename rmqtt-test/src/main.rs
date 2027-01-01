@@ -407,6 +407,7 @@ fn build_functional_v3_suite() -> TestSuite {
     use tests::functional::qos2_conformance_v3::*;
     use tests::functional::retain_v3::*;
     use tests::functional::session_v3::*;
+    use tests::functional::topic_depth_limit::*;
     use tests::functional::wildcard_v3::*;
 
     let mut suite = TestSuite::new("functional_v3");
@@ -475,6 +476,10 @@ fn build_functional_v3_suite() -> TestSuite {
     suite.add(ProtocolErrorV3PublishEmptyTopicTest);
     suite.add(ProtocolErrorV3ReservedPacketTypeTest);
     suite.add(ProtocolErrorV3SubscribeQos0FixedHeaderTest);
+    // Private security report (2027-01-01): a deep topic filter overflows the
+    // subscription-trie recursion and aborts the broker (stack overflow).
+    // Hard ceiling: 200 levels; this 3.1 case sends 10,000 slashes.
+    suite.add(TopicDepthSubscribeOverflowV3Test);
     suite
 }
 
@@ -531,6 +536,7 @@ fn build_functional_v311_suite() -> TestSuite {
     use tests::functional::security_session_takeover::*;
     use tests::functional::security_session_takeover_storage::*;
     use tests::functional::security_topic_rewrite::*;
+    use tests::functional::topic_depth_limit::*;
 
     let mut suite = TestSuite::new("functional_v311");
     suite.add(ConnectV311Test);
@@ -871,6 +877,14 @@ fn build_functional_v311_suite() -> TestSuite {
     // restore-time re-authorization the revoked CleanSession=0 shared
     // subscription must be pruned (bob=0, alice=4). Fails until the fix lands.
     suite.add(Issue558ExpectedRestoredSharedMemberDeniedV311Test);
+    // Private security report (2027-01-01): deep topics overflow the
+    // subscription/retained trie recursion and abort the broker. Hard ceiling:
+    // 200 levels, independent of `max_topic_levels`; covers the v3.1.1
+    // SUBSCRIBE overflow, the retained PUBLISH bypass under
+    // `max_topic_levels = 1000` and the deep retained Will.
+    suite.add(TopicDepthSubscribeOverflowV311Test);
+    suite.add(TopicDepthRetainedDespiteMaxLevelsV311Test);
+    suite.add(TopicDepthWillRetainedOverflowV311Test);
     suite
 }
 
@@ -1221,6 +1235,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::subscribe_multi_filter_v5::*;
     use tests::functional::tcp_keepalive::*;
     use tests::functional::topic_alias_v5::*;
+    use tests::functional::topic_depth_limit::*;
     use tests::functional::user_properties_v5::*;
     use tests::functional::wildcard::*;
     use tests::functional::will_delay_v5::*;
@@ -1700,6 +1715,21 @@ fn build_functional_v5_suite() -> TestSuite {
     // carries [7]. Cluster (broadcast / raft) variants live in
     // functional_v5_cluster.
     suite.add(RetainSubIdV5Test);
+    // Private security report (2027-01-01): deep topics overflow the
+    // subscription/retained trie recursion and abort the broker (SIGABRT,
+    // exit 134). Hard ceiling: 200 levels, even when `max_topic_levels = 0`
+    // or is configured above 200. Covers SUBSCRIBE overflow, mixed-packet
+    // isolation, 200/201 boundaries for filters and topic names, deep
+    // PUBLISH, retained PUBLISH, `$share/<group>/` prefix accounting, and the
+    // `max_topic_levels = 1000` config-independence fixture.
+    suite.add(TopicDepthSubscribeOverflowV5Test);
+    suite.add(TopicDepthSubscribeMixedPacketV5Test);
+    suite.add(TopicDepthBoundarySubscribeV5Test);
+    suite.add(TopicDepthPublishOverflowV5Test);
+    suite.add(TopicDepthPublishBoundaryV5Test);
+    suite.add(TopicDepthRetainedPublishOverflowV5Test);
+    suite.add(TopicDepthHardCapBeatsConfigV5Test);
+    suite.add(TopicDepthSharePrefixV5Test);
     suite
 }
 

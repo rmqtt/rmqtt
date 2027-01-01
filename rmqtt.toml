@@ -236,7 +236,9 @@ listener.tcp.external.max_clientid_len = 65535
 #The maximum QoS level that clients are allowed to publish. default value: 2
 listener.tcp.external.max_qos_allowed = 2
 #The maximum level at which clients are allowed to subscribe to topics.
-#0 means unlimited. default value: 0
+#0 means no additional limit. default value: 0
+#A built-in hard ceiling of 200 topic levels always applies (also to PUBLISH
+#topic names and retained/Will topics); values above 200 are clamped to 200.
 listener.tcp.external.max_topic_levels = 0
 #Duration before inactive sessions expire, default value: 2 hours
 listener.tcp.external.session_expiry_interval = "2h"

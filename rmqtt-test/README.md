@@ -239,6 +239,9 @@ configs/
                              # (1929 / 5425, mock auth 19027)
   issue579-acl-race/         # issue #579: placeholder first-packet race fixture
                              # (1927 / 5426, rmqtt-acl only)
+  topic-depth/               # 2027-01-01 private security report: deep-topic stack
+                             # overflow; max_topic_levels = 1000 + retainer +
+                             # shared-subscription (1971 / 5441)
 ```
 
 The `plugin-*` fixtures are all harness-managed: their cases declare
@@ -275,7 +278,7 @@ fixtures (MQTT `1930`–`1940`, gRPC `5400`–`5410`) do exactly that.
 
 ## 📋 Test Suites
 
-### `functional_v3` (51 cases) — MQTT 3.1
+### `functional_v3` (52 cases) — MQTT 3.1
 
 Spec-conformance suite for MQTT v3.1 (IBM MQIsdp), covering positive, negative
 and boundary scenarios:
@@ -291,12 +294,13 @@ and boundary scenarios:
 | Session | `session_v3_persistent` / `clean` / `offline_queue` |
 | Wildcard | `wildcard_v3_plus` / `hash` / `overlap` / `dollar_topics` / `case_sensitive` / `leading_slash` |
 | Boundary | `boundary_v3_empty_payload` / `large_payload` / `long_topic` / `special_chars_topic` / `max_keepalive` / `rapid_subscribe` |
+| Topic depth ceiling (private security report 2027-01-01) | `topic_depth_subscribe_overflow_v3` — a 10,000-slash (10,001-level) SUBSCRIBE must be refused and the broker must stay alive (pre-fix the trie recursion aborts the process with a stack overflow) |
 | Protocol errors | `protocol_error_v3_subscribe_qos3` / `publish_packet_id_zero` / `publish_empty_topic` / `bad_remaining_length` / `empty_topic_filter` (subscribe/unsubscribe) / `reserved_packet_type` / `subscribe_qos0_fixed_header` |
 
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (200 cases) — MQTT 3.1.1
+### `functional_v311` (204 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -326,8 +330,9 @@ and boundary scenarios:
 | Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder grants (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new connection is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — stateless placeholder matching guard: no connection may insert a placeholder branch into `rule.topics.tree` (only the static `static/#` control branch is visible) |
 | Issue #571 ACL matcher follow-ups (self-managed brokers, 1961–1963 / 5461–5463) | `issue571_user_eq_all_is_literal_v311` — bare `"all"` is `User::All`, while `{ user = { eq = "all" } }` matches only the literal username `all`; `issue571_deny_ignores_password_superuser_v311` — a `deny` rule silently ignores `password` / `superuser` (current behaviour pinned); `issue571_empty_eq_matches_empty_username_v311` — empty `eq` matches only a zero-length username |
 | Issue #579 (`issue579-acl-placeholder` / `issue579-acl-race`) | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` — the first SUBSCRIBE/PUBLISH right after CONNACK must not race placeholder expansion (pipelined raw TCP and immediate client, no settle); `issue579_disconnect_before_expansion_no_leak_v311` — abortive close during handshake must leave no placeholder tree entries; `issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` — no stale `%u` tree entry or over-grant across a same-ClientId takeover; `issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` — stateless wildcard placeholder matching preserves `+` vs `#`, root `$` isolation and parent-topic semantics; `issue579_settled_control_v311` positive control |
+| Topic depth ceiling (private security report 2027-01-01) | `topic_depth_subscribe_overflow_v311` — a 10,000-slash SUBSCRIBE is refused (or the connection closes) without aborting the broker, followed by a fresh-client pub/sub liveness probe; `topic_depth_retained_despite_max_levels_v311` and `topic_depth_will_retained_overflow_v311` (fixture `topic-depth`, `max_topic_levels = 1000` + retainer) — a retained PUBLISH / CONNECT Will with 10,000 slashes must be rejected, must not be stored as a retained message, and must leave the broker alive |
 
-### `functional_v5` (217 cases) — MQTT 5.0
+### `functional_v5` (228 cases) — MQTT 5.0
 
 | Category | Cases |
 |----------|-------|
@@ -361,6 +366,7 @@ and boundary scenarios:
 | Keep alive / TCP | `ping_v5` / `mqtt_keepalive_timeout_reclaims_tcp` / `tcp_keepalive_socket_option` (Linux-gated, skipped elsewhere) / `issue582_small_keepalive_deadline_v5` (issue #582: the v5 server-side keep-alive timer for KA < 6 s also closes within 1.5 x KA) |
 | Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v5` / `issue580_acl_takeover_pub_c_v5` — the placeholder-tree takeover race over MQTT 5.0 (SUBSCRIBE and PUBLISH); same deterministic Will-ACL park as the v3.1.1 cases |
 | Issue #579 (`issue579-acl-race`) | `issue579_first_subscribe_race_v5` / `issue579_first_publish_race_v5` — the first SUBSCRIBE/PUBLISH race over MQTT 5.0 (pipelined raw TCP) |
+| Topic depth ceiling (private security report 2027-01-01) | `topic_depth_subscribe_overflow_v5` — 10,000-slash SUBSCRIBE refused, broker alive; `topic_depth_subscribe_mixed_packet_v5` — one SUBSCRIBE packet holding the deep filter plus an ordinary one still grants/delivers the ordinary filter; `topic_depth_boundary_subscribe_v5` / `topic_depth_publish_boundary_v5` — 200 levels granted and routed, 201 refused; `topic_depth_publish_overflow_v5` — 10,000-slash PUBLISH not delivered; `topic_depth_retained_publish_overflow_v5` (fixture `topic-depth`) — retained 10,000-slash PUBLISH not stored; `topic_depth_hard_cap_beats_config_v5` (fixture `topic-depth`, `max_topic_levels = 1000`) — 300-level filter still refused, 200 granted; `topic_depth_share_prefix_v5` — `$share/g/<10k>` refused while `$share/g/<200 levels>` is granted (the prefix is not part of the level budget) |
 | Message lifecycle (issue #513) | `retained_message_expiry_not_decremented_v5` [MQTT-3.3.2-6] — FIXED, now PASSing (the outgoing Message Expiry Interval is decremented by the time spent in the retain store); `message_expiry_deletes_qos2_inflight_v5` [MQTT-4.3.3-7] / [MQTT-4.4.0-1] — FIXED, now PASSing (an `UnComplete` exchange is no longer deleted by Message Expiry); `oversized_queued_message_stalls_queue_v5` + `retained_oversized_message_keeps_session_v5` [MQTT-3.1.2-24/-25] — FIXED, now PASSing; see the note below |
 | Will Retain vs Retain Available | `v5_will_retain_rejected_when_retain_unavailable` (executed in the `functional_v5@retain-disabled` sub-suite) |
 | Flapping protection (the `flapping` config) | `flapping_ban_v5` — the first 3 CONNECTs are all answered 0x00; from the 4th on the connection is refused with **0x8A** (Banned) and `$SYS/brokers/{node}/flapping/banned` carries a notice with `"dimension":"clientid"` and `"count":4`; once `ban_time` lapses a single CONNECT goes through (which proves the offending window was discarded, i.e. no "release then instant re-ban") |
@@ -379,8 +385,8 @@ and boundary scenarios:
 > be promoted to a normal assertion. See
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`.
 
-> `functional_v5` totals 217 cases: the default-config group runs 155 of them and
-> the other 62 need a different broker config, so they are split into twenty-two
+> `functional_v5` totals 228 cases: the default-config group runs 164 of them and
+> the other 64 need a different broker config, so they are split into twenty-three
 > sub-suites at build time (see the "Broker Configs" section above):
 > `functional_v5@retain-disabled` (1), `functional_v5@pubrel-collision` (1),
 > `functional_v5@issue532-ramp` (1), `functional_v5@issue532-ramp-tls` (1),
@@ -401,7 +407,8 @@ and boundary scenarios:
 > reproductions described below), `functional_v5@issue580-acl-takeover` (2,
 > the issue #580 placeholder-tree takeover cases) and
 > `functional_v5@issue579-acl-race` (2, the issue #579 placeholder
-> first-packet race/leak cases).
+> first-packet race/leak cases) and `functional_v5@topic-depth` (2, the
+> deep-topic retained-PUBLISH and hard-cap-beats-config cases).
 > A full `--suites functional_v5` run reports
 > `Total: 207 | Passed: 195 | Failed: 6 | Skipped: 1 | ExpectedFail: 3 | Info: 2`
 > (all issue #558 cases with `rmqtt-acl` / `http_acl_req` pass; the six `ExpectedFail`
