@@ -31,6 +31,12 @@ Validates JWT tokens extracted from the client's password or username field. Sup
 | RSA | RS256, RS384, RS512 |
 | ECDSA | ES256, ES384, ES512 |
 
+### Subscription ACL & Security Notes
+
+- Subscription authorization compares **filters**: an `allow` rule must cover the whole requested filter (for example `a/+` does not authorize `a/#`), a `deny` rule refuses any intersecting requested filter, and an unmatched or uncovered request is left undecided to the rest of the authentication chain. When enabling this plugin, set `rmqtt-acl`'s final rule to `["deny", "all"]` for fail-closed behavior (see the `rmqtt-acl` README and `docs/en_US/perm-list.md`).
+- `validate_claims` placeholders are expanded in a single left-to-right pass; substituted client values are never re-expanded.
+- The decoding key is initialized on both startup and config reload. An empty `hmac_secret`, an invalid Base64 secret, or a missing/empty/non-PEM `public_key` is rejected; a failed reload keeps the previous config and key.
+
 ## Usage
 
 Add the dependency to `Cargo.toml`:

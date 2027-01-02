@@ -1,0 +1,86 @@
+##--------------------------------------------------------------------
+## rmqttd config — external security report 2026-12, issue 3:
+## core `Rule::subscribe_hit` (`rmqtt/src/acl.rs`) matches the requested
+## SUBSCRIBE filter like a topic name, so an allow rule of `a/+` also
+## authorizes the request `a/#` (#584 fixed the same escalation in the
+## rmqtt-acl plugin only; the JWT/auth-http rule path was left open).
+##
+## The in-test mock answers `/mqtt/auth` with `{"result":"allow", "acl":[...]}`
+## (the rules become the session's `AuthInfo`) and `/mqtt/acl` with
+## `{"result":"ignore"}` (no opinion, so the chain continues). `rmqtt-acl`
+## is enabled as the terminal (priority 10, after rmqtt-auth-http at 100):
+## `["deny", "all"]` models production fail-closed, `["allow", ... "b/#"]`
+## proves that an uncovered request is passed through rather than hard-denied
+## by the core. The mock's port is written over the `127.0.0.1:9099`
+## placeholder at runtime.
+##
+## Ports: MQTT 1950 / gRPC 5450.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+log.to = "console"
+log.level = "info"
+log.dir = "@@LOG_DIR@@"
+log.file = "security-auth-http-sub-acl.log"
+
+##--------------------------------------------------------------------
+## Plugins
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = ["rmqtt-auth-http"]
+plugins.disabled_default_startups = [
+    "rmqtt-counter",
+    "rmqtt-http-api",
+    "rmqtt-retainer",
+    "rmqtt-web-hook",
+    "rmqtt-sys-topic",
+]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5450"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1950"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = false
+listener.tcp.external.session_expiry_interval = "2h"
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

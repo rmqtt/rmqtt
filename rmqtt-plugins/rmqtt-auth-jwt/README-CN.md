@@ -31,6 +31,12 @@ RMQTT 的 JWT 认证插件。验证 JSON Web Token 进行客户端认证。
 | RSA | RS256, RS384, RS512 |
 | ECDSA | ES256, ES384, ES512 |
 
+### 订阅 ACL 与安全说明
+
+- 订阅授权按**过滤器**关系判定：`allow` 规则必须覆盖整个请求过滤器（例如 `a/+` 不授权 `a/#`），`deny` 规则对与请求过滤器相交的订阅拒绝，未命中或未被覆盖的请求判定为未决并继续执行认证链。启用本插件时请将 `rmqtt-acl` 末条规则设为 `["deny", "all"]`，以获得 fail-closed 行为（详见 `rmqtt-acl` README 与 `docs/zh_CN/perm-list.md`）。
+- `validate_claims` 占位符按从左到右**单遍**展开，被替换进来的客户端字段值不会再被二次展开。
+- 解码密钥在启动与配置热重载时都会初始化。`hmac_secret` 为空、Base64 非法，或 `public_key` 缺失/为空/不是合法 PEM 都会被拒绝；热重载失败时保留上一份配置与密钥。
+
 ## 使用
 
 在 `Cargo.toml` 中添加依赖：

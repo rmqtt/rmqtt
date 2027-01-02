@@ -351,7 +351,13 @@ impl OutInflight {
 
     #[inline]
     pub fn has_credit(&self) -> bool {
-        (self.cap - self.queues.len()) > 0
+        // Compare instead of subtracting: a resumed session can owe more
+        // inflight messages than its new Receive Maximum allows (len > cap,
+        // security report 2026-12 issue 5). `cap - len` underflowed there —
+        // panicking under overflow-checks and wrapping to a huge value in
+        // release, which permanently granted credit and ignored both
+        // Receive Maximum and max_inflight.
+        self.queues.len() < self.cap
     }
 
     #[inline]
@@ -714,5 +720,48 @@ mod tests {
         let popped = expired.pop_front_timeout().expect("entry must expire after the retry interval");
         assert_eq!(popped.publish.inner.topic, ByteString::from_static("timeout/expired"));
         assert_eq!(gauge.count(), 0);
+    }
+
+    /// Security report 2026-12, issue 5: `has_credit` computed `cap - len`
+    /// with `usize` subtraction. When a resumed session owes more inflight
+    /// messages than its new Receive Maximum allows (`len > cap`), the
+    /// subtraction underflows: in debug builds it panics, in release builds
+    /// it wraps to a huge value and `has_credit` stays permanently `true`,
+    /// letting the broker ignore Receive Maximum and `max_inflight`.
+    /// The fix compares `len < cap` instead of subtracting.
+    ///
+    /// Red before the fix (panics under debug overflow-checks), green after.
+    #[test]
+    fn has_credit_never_underflows_when_window_is_overfull() {
+        // Session resumed with 3 owed PUBRELs but receive_max = 1: len(3) > cap(1).
+        let mut inflight = OutInflight::new(1, 0, 0);
+        for i in 1..=3 {
+            inflight.push_back(make_msg("resume/owed", i, MomentStatus::UnComplete));
+        }
+        // Pre-fix this call panics (debug) or returns true (release).
+        assert!(
+            !inflight.has_credit(),
+            "an overfull window must grant no credit: len ({}) > cap ({})",
+            inflight.len(),
+            1
+        );
+    }
+
+    /// Boundary semantics are unchanged by the fix: exactly at cap there is
+    /// no credit, one below cap there is.
+    #[test]
+    fn has_credit_boundary_semantics_unchanged() {
+        let mut inflight = OutInflight::new(2, 0, 0);
+        assert!(inflight.has_credit(), "empty window has credit");
+
+        inflight.push_back(make_msg("bound/a", 1, MomentStatus::UnAck));
+        assert!(inflight.has_credit(), "len < cap still has credit");
+
+        inflight.push_back(make_msg("bound/b", 2, MomentStatus::UnAck));
+        assert!(!inflight.has_credit(), "len == cap must have no credit");
+
+        // Drain one and confirm credit is restored (normal flow control path).
+        inflight.remove(&1u16);
+        assert!(inflight.has_credit(), "credit restored after an ack frees a slot");
     }
 }

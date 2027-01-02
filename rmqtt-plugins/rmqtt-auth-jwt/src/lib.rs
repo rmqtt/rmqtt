@@ -56,12 +56,26 @@ impl AuthJwtPlugin {
     #[inline]
     async fn new<S: Into<String>>(scx: ServerContext, name: S) -> Result<Self> {
         let name = name.into();
-        let mut cfg = scx.plugins.read_config::<PluginConfig>(&name)?;
-        cfg.init_decoding_key()?;
+        let cfg = Self::read_and_init_config(&scx, &name).await?;
         log::info!("{name} AuthJwtPlugin cfg: {cfg:?}");
         let cfg = Arc::new(RwLock::new(cfg));
         let register = scx.extends.hook_mgr().register();
         Ok(Self { scx, register, cfg })
+    }
+
+    /// The single place that reads the plugin config and derives the JWT
+    /// decoding key. Both startup ([`AuthJwtPlugin::new`]) and config reload
+    /// ([`Plugin::load_config`]) must go through it: a reload that skipped
+    /// `init_decoding_key` silently replaced the key with an empty one,
+    /// refusing valid tokens while accepting tokens forged with an empty
+    /// HMAC key (security report 2026-12, issue 1). Initialization errors
+    /// are returned before the current config is replaced, so a failed
+    /// reload keeps the previous config and key intact.
+    #[inline]
+    async fn read_and_init_config(scx: &ServerContext, name: &str) -> Result<PluginConfig> {
+        let mut cfg = scx.plugins.read_config::<PluginConfig>(name)?;
+        cfg.init_decoding_key()?;
+        Ok(cfg)
     }
 }
 
@@ -93,7 +107,7 @@ impl Plugin for AuthJwtPlugin {
 
     #[inline]
     async fn load_config(&mut self) -> Result<()> {
-        let new_cfg = self.scx.plugins.read_config::<PluginConfig>(self.name())?;
+        let new_cfg = Self::read_and_init_config(&self.scx, self.name()).await?;
         *self.cfg.write().await = new_cfg;
         log::debug!("load_config ok,  {:?}", self.cfg);
         Ok(())
@@ -147,31 +161,30 @@ impl AuthHandler {
         p_ipaddr: bool,
         p_proto: bool,
     ) -> Result<String> {
-        let mut item = if p_uname {
-            if let Some(username) = connect_info.username() {
-                Cow::Owned(item.replace(PLACEHOLDER_USERNAME, username))
-            } else {
-                return Err(anyhow!("username does not exist"));
-            }
-        } else {
-            Cow::Borrowed(item)
-        };
+        // Resolve every placeholder's value up front so the expansion below
+        // is a single left-to-right pass. Sequential `str::replace`
+        // re-scanned earlier replacements, so a username like
+        // `${clientid}x` was expanded a second time into a value derived
+        // from another connection field — an identity-confusion hazard
+        // (security report 2026-12, issue 4).
+        let mut placeholders: Vec<(&str, String)> = Vec::with_capacity(4);
+        if p_uname {
+            let username = connect_info.username().ok_or_else(|| anyhow!("username does not exist"))?;
+            placeholders.push((PLACEHOLDER_USERNAME, username.to_string()));
+        }
         if p_cid {
-            item = Cow::Owned(item.replace(PLACEHOLDER_CLIENTID, connect_info.client_id()));
+            placeholders.push((PLACEHOLDER_CLIENTID, connect_info.client_id().to_string()));
         }
         if p_ipaddr {
-            if let Some(ipaddr) = connect_info.ipaddress() {
-                item = Cow::Owned(item.replace(PLACEHOLDER_IPADDR, ipaddr.ip().to_string().as_str()));
-            } else {
-                return Err(anyhow!("ipaddr does not exist"));
-            }
+            let ipaddr = connect_info.ipaddress().ok_or_else(|| anyhow!("ipaddr does not exist"))?;
+            placeholders.push((PLACEHOLDER_IPADDR, ipaddr.ip().to_string()));
         }
         if p_proto {
-            item = Cow::Owned(
-                item.replace(PLACEHOLDER_PROTOCOL, Buffer::new().format(connect_info.proto_ver())),
-            );
+            placeholders
+                .push((PLACEHOLDER_PROTOCOL, Buffer::new().format(connect_info.proto_ver()).to_string()));
         }
-        Ok(item.into())
+        let map: Vec<(&str, &str)> = placeholders.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        Ok(expand_placeholders(item, &map))
     }
 
     #[inline]
@@ -286,6 +299,32 @@ impl AuthHandler {
             Ok(())
         }
     }
+}
+
+/// Expands `${...}` placeholders in a single left-to-right pass: once a
+/// placeholder is replaced, its value is appended verbatim and never
+/// re-scanned, so values containing placeholder-looking text cannot be
+/// expanded a second time (security report 2026-12, issue 4).
+fn expand_placeholders(template: &str, map: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while !rest.is_empty() {
+        let mut matched = false;
+        for (placeholder, value) in map {
+            if rest.starts_with(placeholder) {
+                out.push_str(value);
+                rest = &rest[placeholder.len()..];
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            let ch = rest.chars().next().expect("non-empty rest");
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    out
 }
 
 #[async_trait]
@@ -405,5 +444,45 @@ impl Handler for AuthHandler {
             }
         }
         (true, acc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Security report 2026-12, issue 4: a replacement value that itself
+    /// contains placeholder-looking text must be appended verbatim and
+    /// never re-expanded.
+    #[test]
+    fn placeholder_values_are_never_reexpanded() {
+        let map = vec![(PLACEHOLDER_USERNAME, "${clientid}suffix"), (PLACEHOLDER_CLIENTID, "c1")];
+        assert_eq!(
+            expand_placeholders("user:${username}!", &map),
+            "user:${clientid}suffix!",
+            "the value's embedded clientid placeholder must stay literal"
+        );
+    }
+
+    /// Placeholders without a matching entry stay literal (the old
+    /// behavior for flag-disabled placeholders is preserved).
+    #[test]
+    fn unmatched_placeholders_stay_literal() {
+        let map = vec![(PLACEHOLDER_USERNAME, "u1")];
+        assert_eq!(expand_placeholders("a${ipaddr}b${username}c", &map), "a${ipaddr}bu1c");
+    }
+
+    /// Adjacent and repeated placeholders all expand.
+    #[test]
+    fn adjacent_and_repeated_placeholders_expand() {
+        let map = vec![(PLACEHOLDER_USERNAME, "u1"), (PLACEHOLDER_PROTOCOL, "5")];
+        assert_eq!(expand_placeholders("${username}${username}-${protocol}", &map), "u1u1-5");
+    }
+
+    /// Multibyte text around placeholders must survive the scan.
+    #[test]
+    fn multibyte_text_is_preserved() {
+        let map = vec![(PLACEHOLDER_USERNAME, "u1")];
+        assert_eq!(expand_placeholders("用户${username}名", &map), "用户u1名");
     }
 }

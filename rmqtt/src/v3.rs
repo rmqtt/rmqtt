@@ -343,17 +343,42 @@ async fn _handshake(
         }
     }
 
-    // D4-C (#558): re-check the persisted subscriptions against the AuthInfo of
-    // this CONNECT. A single denied subscription resets the whole old session:
+    let fitter = scx.extends.fitter_mgr().await.create(connect_info.clone(), id.clone(), listen_cfg.clone());
+
+    let max_inflight = fitter.max_inflight();
+    let max_mqueue_len = fitter.max_mqueue_len();
+
+    // D4-C (#558): re-check the persisted subscriptions through the full
+    // `ClientSubscribeCheckAcl` hook chain (same path as a live SUBSCRIBE:
+    // auth-http per-request ACL, auth-jwt rules, `rmqtt-acl` incl. terminal
+    // rule, third-party handlers). The check runs on a detached probe session
+    // because the real session's `session_present` / `created_at` / `last_id`
+    // depend on the outcome and `SessionManager::create` persists them
+    // immediately. A single denied subscription resets the whole old session:
     // drop its offline/inflight state, remove its old routes and answer
     // `session_present = 0`.
     if !clean_session {
         if let Some(o) = offline_info.as_ref() {
-            if let Some(denied) =
-                crate::acl::first_denied_subscription(auth_info.as_ref(), &o.subscriptions).await
-            {
+            let probe = Session::new_acl_probe(
+                id.clone(),
+                scx.clone(),
+                listen_cfg.clone(),
+                fitter.clone(),
+                auth_info.clone(),
+                connect_info.clone(),
+                o.created_at,
+                session_present,
+                superuser,
+            );
+            let hook = scx.extends.hook_mgr().hook(probe.clone());
+            let denied =
+                crate::acl::first_denied_subscription(hook.as_ref(), auth_info.as_ref(), &o.subscriptions)
+                    .await;
+            drop(hook);
+            drop(probe);
+            if let Some(denied) = denied {
                 log::warn!(
-                    "{id:?} reconnect AuthInfo rejects restored subscription `{denied}`; resetting old \
+                    "{id:?} reconnect ACL hook chain rejects restored subscription `{denied}`; resetting old \
                      session (subscriptions={}, offline_messages={}, inflight_messages={}, \
                      session_present = 0)",
                     o.subscriptions.len(),
@@ -376,11 +401,6 @@ async fn _handshake(
     log::debug!("{id:?} offline_info: {offline_info:?}");
     let created_at =
         if let Some(ref offline_info) = offline_info { offline_info.created_at } else { connected_at };
-
-    let fitter = scx.extends.fitter_mgr().await.create(connect_info.clone(), id.clone(), listen_cfg.clone());
-
-    let max_inflight = fitter.max_inflight();
-    let max_mqueue_len = fitter.max_mqueue_len();
 
     let session = match Session::new(
         id,

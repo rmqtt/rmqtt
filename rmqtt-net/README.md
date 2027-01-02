@@ -85,9 +85,20 @@ All fields have `pub` visibility and fluent setter methods:
 ## `Listener` — connection accept
 
 ```rust
-listener.accept().await? -> Acceptor<S>
-listener.accept_quic().await? -> Acceptor<QuinnBiStream>  // #[cfg(feature = "quic")]
+listener.accept().await? -> Acceptor<TcpStream>
+listener.accept_quic().await? -> Acceptor<quinn::Incoming>  // #[cfg(feature = "quic")]
 listener.local_addr() -> Result<SocketAddr>
+```
+
+`accept()` / `accept_quic()` never wait on the peer: all pre-handshake work
+(PROXY header parsing for TCP listeners, QUIC handshake + first bidirectional
+stream for QUIC) happens per connection in `Acceptor::resolve()`, bounded by
+`proxy_protocol_timeout` / `handshake_timeout` respectively. A silent client
+can therefore never stall the accept loop (security report 2026-12, issue 2).
+Call `resolve()` in the per-connection task before any upgrade method:
+```rust
+acceptor.resolve().await? // TcpStream: consumes PROXY header (no-op when disabled)
+                          // quinn::Incoming: completes handshake + accept_bi -> Acceptor<QuinnBiStream>
 ```
 
 Protocol upgrade methods (consumes `self`):

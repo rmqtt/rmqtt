@@ -1,0 +1,22 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-jwt (security-jwt-reload tests, external security report)
+##--------------------------------------------------------------------
+
+## Disconnect if publishing is rejected
+disconnect_if_pub_rejected = true
+
+## Disconnect After Expiration
+disconnect_if_expiry = false
+
+## From where the JWT string can be got
+from = "password"
+
+## Encryption method
+encrypt = "hmac-based"
+
+## HMAC Hash Secret.
+hmac_secret = "rmqttsecret"
+hmac_base64 = false
+
+## The checklist of claims to validate
+validate_claims.exp = true

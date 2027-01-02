@@ -8,7 +8,11 @@
 ## The only difference from `issue558-restore-revoked` is the
 ## `reauthorize_on_restore = false` switch in
 ## `plugins/rmqtt-session-storage.toml`: restore-time re-authorization is off,
-## so a revoked persisted subscription keeps working (legacy behavior).
+## which only skips the startup-time re-authentication / subscription re-check
+## (the broker starts with the stored session intact). A reconnect still runs
+## the core D4-C `ClientSubscribeCheckAcl` hook chain, which rejects the
+## revoked persisted subscription and resets the old session
+## (`session_present = 0`).
 ##
 ## Pinned ports: MQTT 127.0.0.1:1913 (same listener address as the granted
 ## twin), gRPC 5416.

@@ -1,0 +1,78 @@
+##--------------------------------------------------------------------
+## rmqttd config — external security report 2026-12, issue 2 (probe part):
+## a plain TCP connection that never sends its first MQTT packet must be
+## closed by the broker within `handshake_timeout`. The pre-fix broker
+## waits for the first packet without any timeout (`probe_version`), so
+## the silent connection is never reaped.
+##
+## Ports: MQTT 1947 / gRPC 5446.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+log.to = "console"
+log.level = "info"
+log.dir = "@@LOG_DIR@@"
+log.file = "security-handshake-timeout.log"
+
+##--------------------------------------------------------------------
+## Plugins (none — anonymous access, pure transport-level behaviour)
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = []
+plugins.disabled_default_startups = [
+    "rmqtt-acl",
+    "rmqtt-counter",
+    "rmqtt-http-api",
+    "rmqtt-retainer",
+    "rmqtt-web-hook",
+    "rmqtt-sys-topic",
+]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5446"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1947"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "5s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = true
+listener.tcp.external.session_expiry_interval = "2h"
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

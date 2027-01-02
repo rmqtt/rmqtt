@@ -33,7 +33,7 @@
 //!
 //! // Timestamp formatting
 //! let now = format_timestamp_now();
-//! assert!(now.contains("2026")); // Current year
+//! assert!(now.contains(&chrono::Local::now().format("%Y").to_string())); // Current year
 //! ```
 //!
 //! ## Safety Guarantees:

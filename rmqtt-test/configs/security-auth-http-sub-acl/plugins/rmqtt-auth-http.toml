@@ -1,0 +1,27 @@
+##--------------------------------------------------------------------
+## rmqtt-auth-http (security-auth-http-sub-acl tests)
+##
+## The mock's port is patched at runtime: `127.0.0.1:9099` below is
+## replaced with an ephemeral bound port before the broker starts.
+##
+## `disconnect_if_pub_rejected = false` keeps a denied PUBLISH observable
+## as PUBACK 0x87 instead of a DISCONNECT.
+##--------------------------------------------------------------------
+
+http_timeout = "5s"
+deny_if_error = true
+disconnect_if_pub_rejected = false
+
+## Authentication request.
+http_auth_req.url = "http://127.0.0.1:9099/mqtt/auth"
+http_auth_req.method = "post"
+http_auth_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_auth_req.params = { username = "%u", clientid = "%c", protocol = "%r" }
+
+## ACL request. The `action = "%A"` parameter is the vehicle of the bug:
+## it is expanded AFTER `%u`, so a `%` inside the username value is
+## re-expanded during the second pass.
+http_acl_req.url = "http://127.0.0.1:9099/mqtt/acl"
+http_acl_req.method = "post"
+http_acl_req.headers = { content-type = "application/x-www-form-urlencoded" }
+http_acl_req.params = { username = "%u", clientid = "%c", action = "%A" }

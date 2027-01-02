@@ -34,6 +34,11 @@ pub struct PluginConfig {
     /// Re-authorize persisted subscriptions against the current ACL rules when
     /// offline sessions are rebuilt at startup. Denied subscriptions are pruned
     /// before they are registered in the router. Default: `true`.
+    ///
+    /// This only covers the startup restore: when a client reconnects later,
+    /// the core resume path still re-checks the persisted subscriptions through
+    /// the full `ClientSubscribeCheckAcl` hook chain and resets the old session
+    /// if any is refused, regardless of this switch.
     #[serde(default = "PluginConfig::reauthorize_on_restore_default")]
     pub reauthorize_on_restore: bool,
 

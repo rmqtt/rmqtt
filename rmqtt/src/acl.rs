@@ -40,7 +40,7 @@ use serde_json;
 
 use crate::codec::types::Publish;
 use crate::codec::v5::SubscribeAckReason;
-use crate::hook::{HookResult, ReturnType};
+use crate::hook::{Hook, HookResult, ReturnType};
 use crate::net::{Error, Result};
 use crate::types::{ConnectInfo, PublishAclResult, QoS, Subscribe, SubscribeAclResult, Subscriptions};
 use crate::utils::timestamp;
@@ -78,7 +78,14 @@ impl AuthInfo {
         self.expire_at.map(|exp| exp < timestamp()).unwrap_or_default()
     }
 
-    /// Evaluates subscription access against ACL rules
+    /// Evaluates subscription access against ACL rules.
+    ///
+    /// Returns `Some(Allow)` only when an allow rule covers the whole requested
+    /// filter, and `Some(Deny)` when a deny rule intersects it. Anything else
+    /// returns `None`: the rule set has no opinion and later authentication-chain
+    /// handlers (including the `rmqtt-acl` plugin with its `["deny", "all"]`
+    /// terminal rule in production) decide.
+    ///
     /// # Arguments
     /// * `subscribe` - Subscription request to validate
     #[inline]
@@ -92,26 +99,43 @@ impl AuthInfo {
                 ))),
             ));
         }
-        for rule in &self.rules {
-            if !rule.subscribe_hit(subscribe).await {
-                continue;
-            }
 
-            return match rule.permission {
-                Permission::Allow => Some((
-                    false,
-                    Some(HookResult::SubscribeAclResult(SubscribeAclResult::new_success(
-                        subscribe.opts.qos(),
-                        None,
-                    ))),
-                )),
-                Permission::Deny => Some((
-                    false,
-                    Some(HookResult::SubscribeAclResult(SubscribeAclResult::new_failure(
-                        SubscribeAckReason::NotAuthorized,
-                    ))),
-                )),
-            };
+        // A filter that cannot be parsed cannot be checked against any rule: fail
+        // closed instead of returning `None` (which callers treat as "no opinion").
+        let Ok(requested) = crate::topic::Topic::from_str(&subscribe.topic_filter) else {
+            log::debug!("subscribe ACL rejected unparsable topic filter {:?}", subscribe.topic_filter);
+            return Some((
+                false,
+                Some(HookResult::SubscribeAclResult(SubscribeAclResult::new_failure(
+                    SubscribeAckReason::NotAuthorized,
+                ))),
+            ));
+        };
+
+        for rule in &self.rules {
+            match rule.permission {
+                Permission::Deny => {
+                    if rule.subscribe_deny_hit(subscribe, &requested) {
+                        return Some((
+                            false,
+                            Some(HookResult::SubscribeAclResult(SubscribeAclResult::new_failure(
+                                SubscribeAckReason::NotAuthorized,
+                            ))),
+                        ));
+                    }
+                }
+                Permission::Allow => {
+                    if rule.subscribe_allow_hit(subscribe, &requested) {
+                        return Some((
+                            false,
+                            Some(HookResult::SubscribeAclResult(SubscribeAclResult::new_success(
+                                subscribe.opts.qos(),
+                                None,
+                            ))),
+                        ));
+                    }
+                }
+            }
         }
         None
     }
@@ -159,23 +183,26 @@ impl AuthInfo {
 }
 
 /// D4-C (#558): re-check the persisted subscriptions of an offline session
-/// against the `AuthInfo` produced by the current CONNECT.
+/// through the `ClientSubscribeCheckAcl` hook chain — the same decision path a
+/// live SUBSCRIBE takes (auth-http per-request ACL, auth-jwt claim rules,
+/// `rmqtt-acl` including its terminal rule, third-party handlers).
 ///
-/// Returns the first rejected topic filter, or `None` when every subscription
-/// is allowed/undecided (`AuthInfo::subscribe_acl` → `None`), the session has
-/// no subscriptions, or `auth_info` is absent (outside this scope). A single
-/// denial means the resumed session must be reset as a whole.
+/// `hook` is bound to a detached probe session (`Session::new_acl_probe`)
+/// carrying this CONNECT's identity, connect info, `AuthInfo` and superuser
+/// flag. Returns the first rejected topic filter, or `None` when every
+/// subscription is allowed or left undecided (`None`, same as a live
+/// SUBSCRIBE). A single denial resets the resumed session as a whole.
 pub async fn first_denied_subscription(
+    hook: &dyn Hook,
     auth_info: Option<&AuthInfo>,
     subscriptions: &Subscriptions,
 ) -> Option<String> {
-    let auth_info = auth_info?;
-    if auth_info.is_expired() {
+    if auth_info.is_some_and(AuthInfo::is_expired) {
         return Some("<expired auth_info>".to_owned());
     }
     for (tf, opts) in subscriptions {
         let sub = Subscribe { topic_filter: tf.clone(), opts: opts.clone() };
-        if let Some((_, Some(HookResult::SubscribeAclResult(result)))) = auth_info.subscribe_acl(&sub).await {
+        if let Some(result) = hook.client_subscribe_check_acl(&sub).await {
             if result.failure() {
                 return Some(tf.to_string());
             }
@@ -212,24 +239,41 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Whether the rule's action and QoS columns apply to this subscription.
+    #[inline]
+    fn subscribe_gate(&self, subscribe: &Subscribe) -> bool {
+        matches!(self.action, Action::Subscribe | Action::All)
+            && self.qos.as_ref().map(|qos| qos.contains(&subscribe.opts.qos())).unwrap_or(true)
+    }
+
+    /// Allow side: the rule filter must cover the whole requested filter.
+    #[inline]
+    fn subscribe_allow_hit(&self, subscribe: &Subscribe, requested: &crate::topic::Topic) -> bool {
+        self.subscribe_gate(subscribe) && self.topic.covers_filter(&subscribe.topic_filter, requested)
+    }
+
+    /// Deny side: any overlap with the requested filter denies it (fail-closed).
+    #[inline]
+    fn subscribe_deny_hit(&self, subscribe: &Subscribe, requested: &crate::topic::Topic) -> bool {
+        self.subscribe_gate(subscribe) && self.topic.intersects_filter(&subscribe.topic_filter, requested)
+    }
+
     /// Checks if subscription matches rule criteria
+    ///
+    /// Permission-dependent: an allow rule hits only when its filter covers the
+    /// whole requested filter, a deny rule hits when the two filters intersect.
+    /// A request filter that cannot be parsed never hits.
     /// # Returns
     /// true if subscription matches rule conditions
     #[inline]
     pub async fn subscribe_hit(&self, subscribe: &Subscribe) -> bool {
-        if !matches!(self.action, Action::Subscribe | Action::All) {
+        let Ok(requested) = crate::topic::Topic::from_str(&subscribe.topic_filter) else {
             return false;
+        };
+        match self.permission {
+            Permission::Allow => self.subscribe_allow_hit(subscribe, &requested),
+            Permission::Deny => self.subscribe_deny_hit(subscribe, &requested),
         }
-
-        if !self.qos.as_ref().map(|qos| qos.contains(&subscribe.opts.qos())).unwrap_or(true) {
-            return false;
-        }
-
-        if !self.topic.is_match(&subscribe.topic_filter).await {
-            return false;
-        }
-
-        true
     }
 
     /// Checks if publish operation meets allow conditions
@@ -424,6 +468,57 @@ impl Topic {
         }
         false
     }
+
+    /// Whether this rule topic authorizes the *whole* requested SUBSCRIBE filter.
+    ///
+    /// A SUBSCRIBE's topic is a filter, not a topic name: an allow rule must cover
+    /// every topic name the request can match (`F ⊇ R`). `matches_str` is a
+    /// topic-name matcher, so `a/+` would wrongly "match" the request `a/#`.
+    ///
+    /// - `eq` rule: literal string equality with the requested filter.
+    /// - filter rule: filter containment ([`crate::topic::Topic::covers`]).
+    /// - skipped rule (both fields `None`): matches nothing.
+    fn covers_filter(&self, requested_filter: &str, requested: &crate::topic::Topic) -> bool {
+        if let Some(eq_topic_filter) = &self.eq_topic_filter {
+            return eq_topic_filter == requested_filter;
+        }
+        self.topic_filter.as_ref().is_some_and(|filter| filter.covers(requested))
+    }
+
+    /// Whether this rule topic shares at least one topic name with the requested
+    /// SUBSCRIBE filter (fail-closed deny: a request that may receive a denied
+    /// topic must be refused).
+    ///
+    /// - `eq` rule: identical request strings intersect; a concrete literal topic
+    ///   name (`eq a/b`, no wildcard levels) also intersects any request whose
+    ///   filter matches that topic name.
+    /// - filter rule: filter intersection ([`crate::topic::Topic::intersects`]).
+    /// - skipped rule: matches nothing.
+    fn intersects_filter(&self, requested_filter: &str, requested: &crate::topic::Topic) -> bool {
+        if let Some(eq_topic_filter) = &self.eq_topic_filter {
+            if eq_topic_filter == requested_filter {
+                return true;
+            }
+            return eq_concrete_topic(eq_topic_filter)
+                .is_some_and(|eq_topic| requested.matches_name(&eq_topic));
+        }
+        self.topic_filter.as_ref().is_some_and(|filter| filter.intersects(requested))
+    }
+}
+
+/// Parses an `eq` rule topic as a concrete topic name (no `+`/`#` levels).
+///
+/// `eq` keeps literal-string semantics, so only a wildcard-free value denotes a
+/// single topic name that a requested filter can cover.
+fn eq_concrete_topic(eq: &str) -> Option<crate::topic::Topic> {
+    let topic = crate::topic::Topic::from_str(eq).ok()?;
+    let concrete = topic.levels().iter().all(|level| {
+        matches!(
+            level,
+            crate::topic::Level::Normal(_) | crate::topic::Level::Metadata(_) | crate::topic::Level::Blank
+        )
+    });
+    concrete.then_some(topic)
 }
 
 /// Result of substituting the identity placeholders into a topic template.
@@ -715,48 +810,336 @@ mod tests {
         assert!(!rule.subscribe_hit(&subscribe).await);
     }
 
+    fn sub(filter: &str) -> Subscribe {
+        Subscribe { topic_filter: filter.into(), opts: SubscriptionOptions::default() }
+    }
+
+    /// `Some(true)` = Allow, `Some(false)` = Deny, `None` = undecided (falls through).
+    async fn subscribe_verdict(auth: &AuthInfo, filter: &str) -> Option<bool> {
+        let subscribe = sub(filter);
+        let (_, result) = auth.subscribe_acl(&subscribe).await?;
+        match result {
+            Some(HookResult::SubscribeAclResult(result)) => Some(result.success().is_some()),
+            other => panic!("unexpected ACL result: {other:?}"),
+        }
+    }
+
+    fn sub_rule(ci: &ConnectInfo, permission: Permission, action: Action, topic: &str) -> Rule {
+        Rule { permission, action, qos: None, retain: None, topic: Topic::try_from((topic, ci)).unwrap() }
+    }
+
     #[tokio::test]
-    async fn first_denied_subscription_checks_auth_info_rules() {
-        let ci = connect_info("resume-acl-test", None);
-        let mk = |permission, topic: &str| Rule {
-            permission,
-            action: Action::All,
-            qos: None,
-            retain: None,
-            topic: Topic::try_from((topic, &ci)).unwrap(),
-        };
-        let allowed = vec![("secret/#".into(), SubscriptionOptions::default())];
-        let mixed = vec![
-            ("secret/a".into(), SubscriptionOptions::default()),
-            ("public/a".into(), SubscriptionOptions::default()),
-        ];
-
-        // No auth_info -> outside this check's scope (never a denial).
-        assert_eq!(first_denied_subscription(None, &mixed).await, None);
-
-        // Allow rule hits; undecided (None) is not a denial.
-        let allow_only =
-            AuthInfo { superuser: false, expire_at: None, rules: vec![mk(Permission::Allow, "secret/#")] };
-        assert_eq!(first_denied_subscription(Some(&allow_only), &allowed).await, None);
-        assert_eq!(first_denied_subscription(Some(&allow_only), &mixed).await, None);
-
-        // Explicit deny on public/# -> reported.
-        let with_deny = AuthInfo {
+    async fn allow_rule_must_cover_the_whole_requested_filter() {
+        let ci = connect_info("acl-sub-cover-test", None);
+        let allow = |topic: &str| AuthInfo {
             superuser: false,
             expire_at: None,
-            rules: vec![mk(Permission::Allow, "secret/#"), mk(Permission::Deny, "#")],
+            rules: vec![sub_rule(&ci, Permission::Allow, Action::Subscribe, topic)],
         };
-        assert_eq!(first_denied_subscription(Some(&with_deny), &mixed).await.as_deref(), Some("public/a"));
 
-        // Expired auth_info resets as well.
-        let expired = AuthInfo {
+        // Allow-only `a/+`: `a/#` is not covered -> undecided (None), left to the chain.
+        let auth = allow("a/+");
+        assert_eq!(subscribe_verdict(&auth, "a/#").await, None);
+        assert_eq!(subscribe_verdict(&auth, "a/b").await, Some(true));
+        assert_eq!(subscribe_verdict(&auth, "a/+").await, Some(true));
+        // Disjoint request: the rule set has no opinion and the chain continues.
+        assert_eq!(subscribe_verdict(&auth, "b/c").await, None);
+
+        // A later allow rule that covers the request still grants it.
+        let auth = AuthInfo {
             superuser: false,
-            expire_at: Some(Duration::from_secs(0)),
-            rules: vec![mk(Permission::Allow, "secret/#")],
+            expire_at: None,
+            rules: vec![
+                sub_rule(&ci, Permission::Allow, Action::Subscribe, "a/+"),
+                sub_rule(&ci, Permission::Allow, Action::Subscribe, "a/#"),
+            ],
         };
+        assert_eq!(subscribe_verdict(&auth, "a/#").await, Some(true));
+
+        // Rule narrower than the request: `a/b` does not cover `a/+`, so it abstains.
+        assert_eq!(subscribe_verdict(&allow("a/b"), "a/+").await, None);
+    }
+
+    #[tokio::test]
+    async fn deny_rule_intersects_the_requested_filter() {
+        let ci = connect_info("acl-sub-deny-test", None);
+        let mk = |permission, topic: &str| sub_rule(&ci, permission, Action::Subscribe, topic);
+        let deny_plus = || AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![mk(Permission::Deny, "a/+/c"), mk(Permission::Allow, "a/#")],
+        };
+
+        assert_eq!(subscribe_verdict(&deny_plus(), "a/#").await, Some(false));
+        assert_eq!(subscribe_verdict(&deny_plus(), "a/b/+").await, Some(false));
+        assert_eq!(subscribe_verdict(&deny_plus(), "a/b/c").await, Some(false));
+        assert_eq!(subscribe_verdict(&deny_plus(), "a/b/d").await, Some(true));
+
+        // The action gate still applies: a publish-only deny rule does not affect SUBSCRIBE.
+        let auth = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![
+                sub_rule(&ci, Permission::Deny, Action::Publish, "a/#"),
+                mk(Permission::Allow, "a/#"),
+            ],
+        };
+        assert_eq!(subscribe_verdict(&auth, "a/b").await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn first_matching_rule_still_decides_in_order() {
+        let ci = connect_info("acl-sub-order-test", None);
+        let mk = |permission, topic: &str| sub_rule(&ci, permission, Action::Subscribe, topic);
+
+        // Allow before deny: the covering allow rule decides first (order unchanged).
+        let allow_first = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![mk(Permission::Allow, "a/#"), mk(Permission::Deny, "a/+/c")],
+        };
+        assert_eq!(subscribe_verdict(&allow_first, "a/b/c").await, Some(true));
+
+        // Deny before allow: the intersecting deny rule decides first.
+        let deny_first = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![mk(Permission::Deny, "a/+/c"), mk(Permission::Allow, "a/#")],
+        };
+        assert_eq!(subscribe_verdict(&deny_first, "a/b/c").await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn eq_rules_keep_literal_equality_and_concrete_intersection() {
+        let ci = connect_info("acl-sub-eq-test", None);
+        let allow = |topic: &str| AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![sub_rule(&ci, Permission::Allow, Action::Subscribe, topic)],
+        };
+
+        // `eq a/b` authorizes only the exact request filter string `a/b`; a broader
+        // request `a/#` is not covered and is left undecided.
+        assert_eq!(subscribe_verdict(&allow("eq a/b"), "a/b").await, Some(true));
+        assert_eq!(subscribe_verdict(&allow("eq a/b"), "a/#").await, None);
+
+        // `eq a/+` is a literal string, not a filter: it matches itself only.
+        assert_eq!(subscribe_verdict(&allow("eq a/+"), "a/+").await, Some(true));
+        assert_eq!(subscribe_verdict(&allow("eq a/+"), "a/b").await, None);
+
+        // Deny `eq a/b` also refuses a wildcard request that may receive `a/b`.
+        let deny_eq = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![
+                sub_rule(&ci, Permission::Deny, Action::Subscribe, "eq a/b"),
+                sub_rule(&ci, Permission::Allow, Action::Subscribe, "a/#"),
+            ],
+        };
+        assert_eq!(subscribe_verdict(&deny_eq, "a/+").await, Some(false));
+        assert_eq!(subscribe_verdict(&deny_eq, "a/c").await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn unparsable_subscribe_filter_is_denied() {
+        let ci = connect_info("acl-sub-bad-filter-test", None);
+        for rules in [vec![], vec![sub_rule(&ci, Permission::Allow, Action::Subscribe, "a/#")]] {
+            let auth = AuthInfo { superuser: false, expire_at: None, rules };
+            assert_eq!(subscribe_verdict(&auth, "a/+b").await, Some(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn root_dollar_isolation_is_preserved() {
+        let ci = connect_info("acl-sub-dollar-test", None);
+        let allow_hash = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![sub_rule(&ci, Permission::Allow, Action::Subscribe, "#")],
+        };
+        // Root wildcard rules never cover or touch `$`-prefixed topics.
+        assert_eq!(subscribe_verdict(&allow_hash, "$SYS/#").await, None);
+        assert_eq!(subscribe_verdict(&allow_hash, "a/b").await, Some(true));
+
+        let deny_sys = AuthInfo {
+            superuser: false,
+            expire_at: None,
+            rules: vec![
+                sub_rule(&ci, Permission::Deny, Action::Subscribe, "$SYS/#"),
+                sub_rule(&ci, Permission::Allow, Action::Subscribe, "#"),
+            ],
+        };
+        assert_eq!(subscribe_verdict(&deny_sys, "$SYS/a").await, Some(false));
+        assert_eq!(subscribe_verdict(&deny_sys, "a/b").await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn subscribe_hit_follows_the_rule_permission() {
+        let ci = connect_info("acl-sub-hit-test", None);
+        let allow = sub_rule(&ci, Permission::Allow, Action::Subscribe, "a/+");
+        assert!(allow.subscribe_hit(&sub("a/b")).await);
+        assert!(!allow.subscribe_hit(&sub("a/#")).await);
+
+        let deny = sub_rule(&ci, Permission::Deny, Action::Subscribe, "a/+/c");
+        assert!(deny.subscribe_hit(&sub("a/#")).await);
+        assert!(!deny.subscribe_hit(&sub("a/b/d")).await);
+    }
+
+    /// Scripted `Hook` double for `first_denied_subscription`: each call to
+    /// `client_subscribe_check_acl` pops the next scripted reply (missing
+    /// replies behave like "no handler", i.e. `None`) and records the call.
+    struct FakeHook {
+        replies: std::sync::Mutex<std::collections::VecDeque<Option<SubscribeAclResult>>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeHook {
+        fn new(replies: Vec<Option<SubscribeAclResult>>) -> Self {
+            Self {
+                replies: std::sync::Mutex::new(replies.into()),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Hook for FakeHook {
+        async fn client_subscribe_check_acl(&self, _subscribe: &Subscribe) -> Option<SubscribeAclResult> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.replies.lock().unwrap().pop_front().unwrap_or(None)
+        }
+
+        async fn session_created(&self) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn client_connected(&self) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn client_disconnected(&self, _r: crate::types::Reason) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn session_terminated(&self, _r: crate::types::Reason) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn message_publish_check_acl(&self, _publish: &crate::types::Publish) -> PublishAclResult {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn client_subscribe(&self, _subscribe: &Subscribe) -> Option<crate::types::TopicFilter> {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn session_subscribed(&self, _subscribe: Subscribe) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn client_unsubscribe(
+            &self,
+            _unsubscribe: &crate::types::Unsubscribe,
+        ) -> Option<crate::types::TopicFilter> {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn session_unsubscribed(&self, _unsubscribe: crate::types::Unsubscribe) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn message_publish(
+            &self,
+            _from: crate::types::From,
+            _p: &crate::types::Publish,
+        ) -> Option<crate::types::Publish> {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn message_delivered(
+            &self,
+            _from: crate::types::From,
+            _publish: &crate::types::Publish,
+        ) -> Option<crate::types::Publish> {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn message_acked(&self, _from: crate::types::From, _publish: &crate::types::Publish) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn offline_message(&self, _from: crate::types::From, _publish: &crate::types::Publish) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn offline_inflight_messages(
+            &self,
+            _inflight_messages: Vec<crate::inflight::OutInflightMessage>,
+        ) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn message_expiry_check(
+            &self,
+            _from: crate::types::From,
+            _publish: &crate::types::Publish,
+        ) -> crate::types::MessageExpiryCheckResult {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+
+        async fn client_keepalive(&self, _ping: crate::types::IsPing) {
+            unimplemented!("not exercised by first_denied_subscription")
+        }
+    }
+
+    #[tokio::test]
+    async fn first_denied_subscription_uses_hook_chain() {
+        let two = vec![
+            ("a/#".into(), SubscriptionOptions::default()),
+            ("b/#".into(), SubscriptionOptions::default()),
+        ];
+        let one = vec![two[0].clone()];
+        let ok = || SubscribeAclResult::new_success(sub("a/#").opts.qos(), None);
+        let deny = || SubscribeAclResult::new_failure(SubscribeAckReason::NotAuthorized);
+
+        // Chain abstains then allows, with no AuthInfo at all: the check still runs
+        // on the chain and nothing is denied.
+        let hook = FakeHook::new(vec![None, Some(ok())]);
+        assert_eq!(first_denied_subscription(&hook, None, &two).await, None);
+        assert_eq!(hook.calls(), 2);
+
+        // First denial wins and the following subscriptions are not checked.
+        let hook = FakeHook::new(vec![Some(deny()), Some(ok())]);
+        assert_eq!(first_denied_subscription(&hook, None, &two).await.as_deref(), Some("a/#"));
+        assert_eq!(hook.calls(), 1);
+
+        // An expired AuthInfo is still refused before the chain runs.
+        let expired = AuthInfo { superuser: false, expire_at: Some(Duration::from_secs(0)), rules: vec![] };
+        let hook = FakeHook::new(vec![Some(ok())]);
         assert_eq!(
-            first_denied_subscription(Some(&expired), &allowed).await.as_deref(),
+            first_denied_subscription(&hook, Some(&expired), &two).await.as_deref(),
             Some("<expired auth_info>")
         );
+        assert_eq!(hook.calls(), 0);
+
+        // No handler (`None`) is an abstention, not a denial.
+        let hook = FakeHook::new(vec![None]);
+        assert_eq!(first_denied_subscription(&hook, None, &one).await, None);
+        assert_eq!(hook.calls(), 1);
+
+        // A success does not short-circuit: the next subscription is still checked.
+        let hook = FakeHook::new(vec![Some(ok()), Some(deny())]);
+        assert_eq!(first_denied_subscription(&hook, None, &two).await.as_deref(), Some("b/#"));
+        assert_eq!(hook.calls(), 2);
+
+        // Empty subscription set: nothing is evaluated and the hook is not called.
+        let empty: Subscriptions = Vec::new();
+        let hook = FakeHook::new(vec![Some(deny())]);
+        assert_eq!(first_denied_subscription(&hook, None, &empty).await, None);
+        assert_eq!(hook.calls(), 0);
     }
 }

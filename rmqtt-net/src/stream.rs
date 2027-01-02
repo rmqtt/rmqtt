@@ -52,9 +52,17 @@ where
     }
 
     /// Negotiates protocol version and returns appropriate stream
+    ///
+    /// The wait for the first MQTT packet (version probe) is bounded by
+    /// `handshake_timeout`: previously it read without any timeout, so a
+    /// client that sent nothing kept its connection — and one task/socket
+    /// per connection — open forever (security report 2026-12, issue 2).
     #[inline]
     pub async fn mqtt(mut self) -> Result<MqttStream<Io>> {
-        Ok(match self.probe_version().await? {
+        let ver = tokio::time::timeout(self.cfg.handshake_timeout, self.probe_version())
+            .await
+            .map_err(|_| MqttError::ReadTimeout)??;
+        Ok(match ver {
             ProtocolVersion::MQTT3 => MqttStream::V3(v3::MqttStream {
                 io: self.io,
                 remote_addr: self.remote_addr,
@@ -71,7 +79,6 @@ where
             }),
         })
     }
-
     /// Detects protocol version from initial handshake
     #[inline]
     async fn probe_version(&mut self) -> Result<ProtocolVersion> {

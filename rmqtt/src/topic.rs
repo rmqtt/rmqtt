@@ -353,6 +353,18 @@ impl Topic {
         covers_levels(&self.0, &requested.0, 0)
     }
 
+    /// Check whether `self` and `other` match at least one common topic name.
+    ///
+    /// The dual of [`Topic::covers`] for deny rules: a requested filter that
+    /// intersects a denied filter can receive a denied topic, so it must be
+    /// refused. It follows the same wildcard and root-`$` isolation semantics as
+    /// the router trie: `#` spans zero or more remaining levels, `+` exactly one,
+    /// and a root wildcard never shares a `$`-prefixed root level.
+    #[inline]
+    pub fn intersects(&self, other: &Topic) -> bool {
+        !self.0.is_empty() && !other.0.is_empty() && levels_intersect(&self.0, &other.0, 0)
+    }
+
     /// Convert the topic to a string, optionally ignoring the first `n` levels.
     ///
     /// # Example
@@ -416,6 +428,47 @@ fn covers_levels(rule: &[Level], requested: &[Level], depth: usize) -> bool {
         return false;
     }
     first == q0 && covers_levels(&rule[1..], &requested[1..], depth + 1)
+}
+
+/// Filter-intersection check: is there at least one topic name matched by both
+/// `a` and `b`? Mirrors [`covers_levels`] (root-`$` isolation, `#` matching zero
+/// or more remaining levels, `+` one level).
+fn levels_intersect(a: &[Level], b: &[Level], depth: usize) -> bool {
+    if a.is_empty() || b.is_empty() {
+        // The common topic name ends here: the other side must accept ending at
+        // this point (`` or a single `#`). `depth > 0`: a topic name has at
+        // least one level, so two non-empty filters never meet on an empty name.
+        let accepts_end = |levels: &[Level]| {
+            levels.is_empty() || (levels.len() == 1 && std::matches!(levels[0], Level::MultiWildcard))
+        };
+        return depth > 0 && accepts_end(a) && accepts_end(b);
+    }
+
+    let (a0, b0) = (&a[0], &b[0]);
+    // `#` matches every remaining suffix (including none); the only partner it
+    // cannot meet is a `$`-prefixed root level, which a root wildcard isolates.
+    if std::matches!(a0, Level::MultiWildcard) {
+        return !(depth == 0 && std::matches!(b0, Level::Metadata(_)));
+    }
+    if std::matches!(b0, Level::MultiWildcard) {
+        return !(depth == 0 && std::matches!(a0, Level::Metadata(_)));
+    }
+
+    level_compatible(a0, b0, depth) && levels_intersect(&a[1..], &b[1..], depth + 1)
+}
+
+/// Can `a` and `b` match the same concrete topic level at `depth`?
+fn level_compatible(a: &Level, b: &Level, depth: usize) -> bool {
+    use Level::{Blank, Metadata, Normal, SingleWildcard};
+    match (a, b) {
+        (SingleWildcard, SingleWildcard) => true,
+        // `+` matches `$`-prefixed levels below the root only (root-`$` isolation).
+        (SingleWildcard, Metadata(_)) | (Metadata(_), SingleWildcard) => depth > 0,
+        (SingleWildcard, Normal(_) | Blank) | (Normal(_) | Blank, SingleWildcard) => true,
+        (Normal(a), Normal(b)) | (Metadata(a), Metadata(b)) => a == b,
+        (Blank, Blank) => true,
+        _ => false,
+    }
 }
 
 /// Check whether `topic` can be used as a PUBLISH **topic name**.
@@ -1345,5 +1398,45 @@ mod tests {
         for bad in ["", "+", "#", "/", "a/b", "a+b", "a#b", "/a", "a/"] {
             assert!(!is_literal_topic_level(bad), "{bad:?} must be refused");
         }
+    }
+
+    #[test]
+    fn filter_containment_contract() {
+        let t = |s: &str| Topic::from_str(s).unwrap();
+        assert!(t("a/#").covers(&t("a")));
+        assert!(t("a/#").covers(&t("a/+")));
+        assert!(t("a/#").covers(&t("a/#")));
+        assert!(t("a/+/c").covers(&t("a/b/c")));
+        assert!(t("#").covers(&t("a/b")));
+        assert!(!t("a/+").covers(&t("a/#")));
+        assert!(!t("#").covers(&t("$SYS/#")));
+    }
+
+    #[test]
+    fn filter_intersection_matches_covers_semantics() {
+        let t = |s: &str| Topic::from_str(s).unwrap();
+
+        // Shared names: containment, partial overlap, wildcard-vs-wildcard.
+        assert!(t("a/+").intersects(&t("a/b")));
+        assert!(t("a/#").intersects(&t("a")));
+        assert!(t("a/#").intersects(&t("a/+")));
+        assert!(t("a/+/c").intersects(&t("a/#")));
+        assert!(t("a/+/c").intersects(&t("a/b/+")));
+        assert!(t("#").intersects(&t("a/#")));
+        assert!(t("+/+").intersects(&t("/+")));
+        assert!(t("a//b").intersects(&t("a/+/b")));
+
+        // Disjoint: different literal, different depth, different blank layout.
+        assert!(!t("a/+").intersects(&t("a/+/c")));
+        assert!(!t("a/+").intersects(&t("a")));
+        assert!(!t("a/b").intersects(&t("a/c")));
+        assert!(!t("a//b").intersects(&t("a/x/b")));
+        assert!(!t("a/+/c").intersects(&t("a/b")));
+
+        // Root `$` isolation mirrors `covers`; below the root a `$` level is ordinary.
+        assert!(!t("#").intersects(&t("$SYS/#")));
+        assert!(!t("+/#").intersects(&t("$SYS/#")));
+        assert!(t("$SYS/#").intersects(&t("$SYS/a")));
+        assert!(t("homie/+/$state").intersects(&t("homie/dev/$state")));
     }
 }

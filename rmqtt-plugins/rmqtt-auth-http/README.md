@@ -93,6 +93,11 @@ For `http_acl_req.params`:
 5. **Request-level failure**: `deny_if_error = true` denies the operation; `deny_if_error = false` yields `ignore`
 6. If `disconnect_if_pub_rejected = true`, a denied publish causes client disconnection
 
+### Subscription ACL & Placeholder Notes
+
+- Subscription ACL entries returned in the auth response `acl` field are judged by filters: an `allow` rule must cover the whole requested subscription filter (for example `a/+` does not authorize `a/#`), a `deny` rule refuses any intersecting requested filter, and an unmatched or uncovered request is left undecided to the rest of the chain (an `http_acl_req` response of `ignore` also continues). When enabling this plugin, set `rmqtt-acl`'s final rule to `["deny", "all"]` for fail-closed behavior.
+- Request-parameter placeholders (`http_auth_req.params`, `http_acl_req.params`) are expanded in a single left-to-right pass: substituted values are never re-expanded (for example a username `dev1%A` expands `%u` to the literal `dev1%A`).
+
 ## Example Configuration
 
 ```toml

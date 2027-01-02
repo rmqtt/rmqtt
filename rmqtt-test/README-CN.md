@@ -11,7 +11,7 @@ RMQTT 的工业级验证与压测核心引擎（Test Harness + Chaos + Benchmark
 
 - **自研 MQTT 客户端** — 零第三方 MQTT 依赖，完整实现 MQTT 3.1 / 3.1.1 / 5.0 协议栈
 - **Broker 生命周期管理** — 自动启动/停止/重启 rmqttd 进程，TCP 健康检查
-- **六类测试套件** — functional_v3 / functional_v311 / functional_v5 / functional_v5_cluster / stress / chaos
+- **七类测试套件** — functional_v3 / functional_v311 / functional_v5 / functional_v5_cluster / security_audit / stress / chaos
 - **QoS 全覆盖** — QoS 0 / QoS 1 / QoS 2（含完整四步握手）正确性验证
 - **并发缺陷复现** — QoS 2 会话恢复时 PUBREL 重发与存储消息的 packet-id 冲突（单元级 + 集群端到端）
 - **混沌注入** — Broker 重启、连接风暴、慢消费者、丢包模拟
@@ -175,7 +175,7 @@ configs/
                              # 阶段 3 复用这一对夹具量化陈旧成员的代价（摊分负载、
                              # 离线囤积），并附一个 clean_start 正向对照
   issue558-restore-disabled/ # 同一撤销规则但 `reauthorize_on_restore = false`
-                             # （1913 / 5416）：逃生门恢复旧的泄漏行为
+                             # （1913 / 5416）：只跳过启动期重认证，重连仍由 D4-C 链拒绝
   issue558-auth-http/        # auth_info=None：auth-http 认证响应 ACL（AuthInfo）
                              # 与 auth-only 对照；mock 19060（1943 / 5453）
   issue558-auth-http-acl/    # auth-http http_acl_req 外部 ACL 模式（1944 / 5454，
@@ -303,7 +303,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | Issue #579（`issue579-acl-placeholder` / `issue579-acl-race`） | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` —— 收到 CONNACK 后的首包 SUBSCRIBE/PUBLISH 不得与占位符展开竞态（原始 TCP 流水线 + 普通客户端无等待）；`issue579_disconnect_before_expansion_no_leak_v311` —— 握手期间 abortive close 不得残留占位符树条目；`issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` —— 同 ClientId 接管不产生陈旧 `%u` 树条目或越权；`issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` —— 无状态通配符占位符匹配保持 `+` 不覆盖 `#`、根 `$` 隔离与父级 topic 语义；`issue579_settled_control_v311` 正控 |
 | 主题深度上限（2027-01-01 私有安全报告） | `topic_depth_subscribe_overflow_v311` —— 10,000 个 `/` 的 SUBSCRIBE 下 broker 不得中止，必须拒绝（或关闭连接），随后以新客户端做发布/订阅存活对照；`topic_depth_retained_despite_max_levels_v311` 与 `topic_depth_will_retained_overflow_v311`（夹具 `topic-depth`，`max_topic_levels = 1000` + retainer）—— 10,000 个 `/` 的保留 PUBLISH / CONNECT 遗嘱必须被拒绝、不得写入保留存储，且 broker 保持存活 |
 
-### functional_v5（228 个用例）— MQTT 5.0
+### functional_v5（229 个用例）— MQTT 5.0
 
 | 类别 | 用例 |
 |------|------|
@@ -314,6 +314,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 拆除时的服务端 DISCONNECT | `takeover_sends_disconnect_0x8e_v5` [MQTT-3.1.4-3] —— **已修复并转为 PASS**（见下方说明）：v5 DISCONNECT 在 sink 写半端仍然打开时发出，被接管的客户端先收到 Reason Code 0x8E，之后才关闭连接 |
 | 流控 | `flow_control_v5` / `flow_control_v5_inflight_cap_strict` |
 | 流控反向（🐞 expected-fail） | `flow_control_v5_receive_max_violation` [MQTT-4.9.0-1/2] —— 已登记 broker 缺陷（无 DISCONNECT 0x93） |
+| 会话恢复 vs Receive Maximum（2026-12 安全报告） | `security_resume_receive_max_underflow_v5` —— 会话尚欠 5 条 PUBREL 时以 `receive_max = 1` 重连，窗口超载期间 broker 不得下发新消息（`has_credit` 不得下溢）；窗口排空后被扣留的消息必须送达（控例） |
 | 主题别名 | `client_topic_alias_v5` / `server_topic_alias_v5` / `topic_alias_v5_unknown_alias`（→0x94）/ `topic_alias_v5_zero` / `topic_alias_v5_over_max`（→0x94）—— 后两条负向用例改用 QoS 1 发布，以 PUBACK 作为「被接受」的证据；五条现已全部 PASS（见下方说明） |
 | 共享订阅 | `shared_sub_v5` / `shared_sub_v5_malformed_filter` |
 | 保留处理 | `retain_handling_new_v5` / `retain_handling_no_at_subscribe_v5` / `retain_as_published_v5` |
@@ -344,7 +345,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | 消息存储（`plugin-msg-store` 配置） | `plugin_msg_store_replays_to_later_subscriber` —— **无人订阅时**发布的消息，在之后某客户端订阅时被重放（`storage.type = "ram"`，fixture 不加载 retainer），且重放副本带 `message_expiry_interval <= 60`；`plugin_msg_store_drops_expired_message` —— `Message Expiry Interval = 1s` 的消息 2.5s 后不再出现，随后用一条正向对照发布证明订阅一直是通的 |
 | 监听器配额与 `$limit`/`$exclusive`（`plugin-limits` 配置） | `plugin_limit_max_subscriptions` —— 单会话第 3 个 filter 在 SUBACK 被拒且永不匹配，同时已授予的 filter 仍照常投递；`plugin_limit_max_topic_levels` —— 4 层 filter 被拒、3 层通过；`plugin_limit_max_qos_allowed` —— QoS 2 请求被**降级授予 QoS 1**（SUBACK 0x01）并按 QoS 1 投递；`plugin_limit_subscription_forms` —— `$limit/1/lk/x` 与 `$exclusive/lk/y` 各只允许一个订阅者（第二个被拒），且前缀被剥离，因此发布的是裸主题。被拒一律断言为"未授予 + 无路由效果"，因为 `Session::subscribes_v5` 目前把逐 filter 错误统一折叠成 `UnspecifiedError`（0x80）而非 `QuotaExceeded`（0x97） |
 | ACL 撤销与共享组成员（`issue558-acl-granted` / `issue558-acl-revoked` 配置，issue #558） | `issue558_shared_member_does_not_starve_plain_subscriber_v5` —— Alice 持普通 filter、Bob+Carol 持同一内层 filter 的 `$share/g/...` 形式；4 次发布实测为 `alice=4, bob+carol=4`（每条消息恰好一份、两个成员都被用到），即共享成员抢不走普通订阅者的副本；`issue558_shared_subscribe_reason_code_v5` —— 撤销后 Bob 的共享与普通 filter **同为 0x80**（`UnspecifiedError`，`rmqtt-acl` 只有这一个失败码；135 只来自核心 `AuthInfo` 规则），而 `public/#` 与 Alice 的共享 filter 仍被授予；`issue558_acl_reload_refused_v5` —— `PUT /api/v1/plugins/1/rmqtt-acl/config/reload` 返回 **503**（插件注册为 immutable）且不替换规则；`issue558_acl_sees_stripped_filter_v5` —— 只写 `$share/g/...` 的授权不生效，因为 hook 拿到的是剥离后的内层 filter |
-| restore 期重新鉴权（`issue558-restore-granted` / `issue558-restore-revoked` 配置，issue #558） | 统一重置：重启时用持久化的 `conn_info` 先重认证（`client_authenticate`），再由消费端在 `offline_restart` 前逐条执行 `client_subscribe_check_acl`；**认证失败/过期/超时，或任一订阅被拒/超时，就清整个离线会话**（不恢复订阅与离线队列，`session_present = 0`，新 SUBSCRIBE 返回 0x80 / 0x87）。覆盖：共享/普通恢复订阅、共享组分流、离线囤积、混合会话（旧 secret+public 队列不重放 0/8，重订 `public/#` 可收新消息）、占位符 `dev/%c/%u/#` 正向对照与被拒重置、授权恢复成员正向对照、`clean_start = 1` 对照、`reauthorize_on_restore = false` 逃生门、恢复期认证超时 / 订阅 ACL 超时、连续 2 次超时不中止（阈值边界）、消费端连续 3 次订阅超时与生产端连续 3 次认证超时中止启动（失败会话已清理）。并锁定恢复丢弃时的指标回收（夹具 `issue558-queue-gauge`）：被恢复期 ACL 判定丢弃的会话，其已装入 deliver queue 的离线消息通过 `Queue::drop` → `on_pop_fn` 归还指标：存活兄弟队列读出 `message_queues.count = 4`（而非 8），恢复接收后归 0。issue #558 共 **40** 个 v5 用例：acl-granted 3 + acl-revoked 1 + restore-granted 16 + auth-http-timeout 5 + auth 插件 14（auth-http 6 / auth-http-acl 2 / auth-jwt-granted 5 / no-acl 1）+ queue-gauge 1 |
+| restore 期重新鉴权（`issue558-restore-granted` / `issue558-restore-revoked` 配置，issue #558） | 统一重置：重启时用持久化的 `conn_info` 先重认证（`client_authenticate`），再由消费端在 `offline_restart` 前逐条执行 `client_subscribe_check_acl`；**认证失败/过期/超时，或任一订阅被拒/超时，就清整个离线会话**（不恢复订阅与离线队列，`session_present = 0`，新 SUBSCRIBE 返回 0x80 / 0x87）。覆盖：共享/普通恢复订阅、共享组分流、离线囤积、混合会话（旧 secret+public 队列不重放 0/8，重订 `public/#` 可收新消息）、占位符 `dev/%c/%u/#` 正向对照与被拒重置、授权恢复成员正向对照、`clean_start = 1` 对照、`reauthorize_on_restore = false` 启动期开关（跳过启动期重认证，重连仍被 D4-C 链拒绝）、恢复期认证超时 / 订阅 ACL 超时、连续 2 次超时不中止（阈值边界）、消费端连续 3 次订阅超时与生产端连续 3 次认证超时中止启动（失败会话已清理）。并锁定恢复丢弃时的指标回收（夹具 `issue558-queue-gauge`）：被恢复期 ACL 判定丢弃的会话，其已装入 deliver queue 的离线消息通过 `Queue::drop` → `on_pop_fn` 归还指标：存活兄弟队列读出 `message_queues.count = 4`（而非 8），恢复接收后归 0。issue #558 共 **40** 个 v5 用例：acl-granted 3 + acl-revoked 1 + restore-granted 16 + auth-http-timeout 5 + auth 插件 14（auth-http 6 / auth-http-acl 2 / auth-jwt-granted 5 / no-acl 1）+ queue-gauge 1 |
 | 认证插件下的恢复期重认证（issue #558，夹具内禁用 `rmqtt-acl`；夹具 `issue558-auth-http`（6）、`issue558-auth-http-acl`（2）、`issue558-auth-jwt-granted`（5）、`issue558-no-acl`（1）） | auth-http：认证响应 `AuthInfo` 撤销、`http_acl_req` 拒绝、仅认证无 ACL 数据（保留 4/4）、认证响应 `acl` 优先于 `http_acl_req`（保留 4/4）、存储凭证恢复时被拒、`AuthInfo` `expire_at` 已过期、混合订阅整会话重置（旧队列 0/8，重订 `public/#` 可收新消息）；auth-jwt：轮换 `hmac_secret`、授权对照、`exp` 过期越过 60s leeway（慢用例）；无 ACL/认证 handler 对照；以及 D4-C resume 复核：同密钥降权 token 重连重置旧会话、JWT 混合 resume（旧队列丢弃，重订 `public/#` 可收新消息）、auth-http resume 收紧 ACL 重置旧会话。 |
 
 > **expected-fail 用例（🐞）**：完整执行，但断言 broker 尚未实现的行为（已登记的
@@ -352,7 +353,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `UNEXPECTED-PASS`，届时应转正为普通断言。详见
 > `designs/mqtt-5.0-standalone-test-gap-analysis.md`。
 
-> functional_v5 共 228 个用例：默认配置组运行其中 164 个，其余 64 个因需要不同的
+> functional_v5 共 229 个用例：默认配置组运行其中 165 个，其余 64 个因需要不同的
 > broker 配置，构建时按配置拆分为 23 个子套件（见上方「Broker 配置」章节）：
 > `functional_v5@retain-disabled`（1）、`functional_v5@pubrel-collision`（1）、
 > `functional_v5@issue532-ramp`（1）、`functional_v5@issue532-ramp-tls`（1）、
@@ -478,6 +479,20 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > 耗时 5.0s，正好是整个读超时。现改为 QoS 1 发布，让 PUBACK 成为「被接受」的唯一证据，
 > 连接仍开着却读超时也算失败。`topic_alias_v5_zero` 仍 PASS（broker 确实会及时拒绝别名 0），
 > `over_max` 在补上上限校验后也 PASS。
+
+### security_audit（20 个用例）— 2026-12 外部安全报告
+
+2026-12 私密安全报告 5 个问题的回归用例。每个用例自管 broker，使用夹具专属
+端口（MQTT 1943-1950 / gRPC 5443-5450 / HTTP 6081）。缺陷未修复期间相关用例
+保持红色（与 `bridge_egress_mqtt` 套件同一约定），修复落地后转绿。
+
+| 问题 | 用例 |
+|------|------|
+| 1 —— rmqtt-auth-jwt 配置 reload 丢弃已初始化的验签密钥（有效 token 被拒、空密钥伪造 token 被接受） | `security_jwt_reload_valid_token_still_accepted` / `security_jwt_reload_empty_secret_token_rejected` —— 夹具 `configs/security-jwt-reload`（MQTT 1943 / HTTP 6081；reload 端点以未认证方式调用，这正是插件出厂默认，本身即暴露面的一部分） |
+| 2 —— 静默连接阻塞 QUIC / proxy 协议监听的接受循环，且无 PROXY 的静默 TCP 连接永不回收 | `security_quic_silent_conn_does_not_block_listener`（运行时生成配置，TCP 1944 / QUIC 1945）/ `security_proxy_silent_conn_does_not_block_listener`（PROXY v1 头 + 裸 MQTT 3.1.1；夹具 `configs/security-proxy-protocol`，MQTT 1946）/ `security_silent_conn_closed_within_handshake_timeout`（夹具 `configs/security-handshake-timeout`，MQTT 1947） |
+| 3 —— 核心 `Rule::subscribe_hit` 通配符越权（`a/+` 规则授权订阅 `a/#`）与 deny 规则漏洞（deny 规则必须拒绝与被禁集合有交集的一切请求），JWT claim 规则与 auth-http ACL 响应规则两条路径 | JWT：`security_jwt_rule_plus_does_not_grant_hash` / `security_jwt_deny_rule_intersects_requested_hash` / 仅 allow `security_jwt_allow_only_falls_back_to_acl_terminal` + 控例 `security_jwt_deny_rule_catches_unlisted_topics` / `security_jwt_rule_hash_grants_plus` —— 夹具 `configs/security-jwt-sub-acl`（MQTT 1948，启用 `rmqtt-acl` 链尾：`["deny", "all"]` + 显式 `b/#` allow）；auth-http：`security_auth_http_rule_plus_does_not_grant_hash` / `security_auth_http_deny_rule_intersects_requested_hash` / 仅 allow `security_auth_http_allow_only_falls_back_to_acl_terminal` + 控例 `security_auth_http_deny_rule_catches_unlisted_topics` —— 进程内 mock 认证服务在 `/mqtt/auth` 以 JSON `acl` 数组下发规则、在 `/mqtt/acl` 回 `{"result":"ignore"}`（携带规则不表态时由链尾决定）；夹具 `configs/security-auth-http-sub-acl`（MQTT 1950，同样启用链尾）；会话恢复路径（#558 D4-C）以完整 ACL hook 链复检持久订阅：`security_jwt_resume_narrowed_token_uses_hook_chain`（v3 `clean_session = 0`）/ `security_auth_http_resume_narrowed_rules_uses_hook_chain`（v5 `clean_start = 0`，mock `/mqtt/auth` 按用户名 `narrow-*`/`wide-*` 阶段化）各自带“规则不变仍恢复”正控 |
+| 4 —— rmqtt-auth-http 占位符二次展开以另一用户授权（`dev1%A` 认证为 `dev1`，但 ACL 以 `dev11`/`dev12` 授权） | `security_auth_http_placeholder_subscribe_escalation` / `security_auth_http_placeholder_publish_escalation` / 控例 `security_auth_http_legit_service_account_control` + `security_auth_http_plain_user_denied_control` —— 进程内 mock 认证服务；夹具 `configs/security-auth-http-placeholder`（MQTT 1949） |
+| 5 —— 会话恢复时 Receive Maximum 低于所欠 PUBREL 数导致 `has_credit` 下溢 | `security_resume_receive_max_underflow_v5`（位于 `functional_v5` 套件，使用共享 broker） |
 
 ### functional_v5_cluster（1 个用例）— 双节点集群端到端复现
 

@@ -93,6 +93,11 @@ rmqtt_auth_http::register(&scx, true, false).await?;
 5. **请求级失败**：`deny_if_error = true` 拒绝操作；`deny_if_error = false` 判定为 `ignore`
 6. 若 `disconnect_if_pub_rejected = true`，被拒绝的发布操作将导致客户端断开
 
+### 订阅 ACL 与占位符说明
+
+- 认证响应 `acl` 字段携带的订阅规则按**过滤器**关系判定：`allow` 规则必须覆盖整个请求订阅过滤器（例如 `a/+` 不授权 `a/#`），`deny` 规则对与请求过滤器相交的订阅拒绝，未命中或未被覆盖的请求判定为未决并继续沿链传递（`http_acl_req` 返回 `ignore` 时同样继续）。启用本插件时请将 `rmqtt-acl` 末条规则设为 `["deny", "all"]`，以获得 fail-closed 行为。
+- 请求参数（`http_auth_req.params`、`http_acl_req.params`）中的占位符按从左到右**单遍**展开：被替换进来的字段值不会再被二次展开（例如用户名 `dev1%A` 使 `%u` 展开为字面值 `dev1%A`）。
+
 ## 配置示例
 
 ```toml

@@ -833,7 +833,11 @@ impl Listener {
     }
 
     async fn accept_tcp(&self, tcp_listener: &TcpListener) -> Result<Acceptor<TcpStream>> {
-        let (mut socket, mut remote_addr) = tcp_listener.accept().await?;
+        // The accept loop must never wait on the peer: parsing the PROXY
+        // header (and any other first-byte wait) happens per connection in
+        // `Acceptor::resolve()`, so a silent client cannot stall the listener
+        // (security report 2026-12, issue 2).
+        let (socket, remote_addr) = tcp_listener.accept().await?;
         if let Err(e) = socket.set_nodelay(self.cfg.nodelay) {
             return Err(Error::from(e));
         }
@@ -855,26 +859,6 @@ impl Listener {
             }
         }
         log::debug!("remote_addr: {remote_addr}, proxy_protocol: {}", self.cfg.proxy_protocol);
-        if self.cfg.proxy_protocol {
-            // Heap-allocated: a 64KB stack array here would be embedded in the
-            // future state machine (it lives across await points), inflating
-            // every accept loop future and overflowing the 1MB main-thread
-            // stack on Windows in debug builds. Vec keeps only a 24B pointer
-            // on the stack; semantics are identical for peek/read_exact.
-            let mut buffer = vec![0u8; usize::from(u16::MAX)];
-            let read_bytes =
-                tokio::time::timeout(self.cfg.proxy_protocol_timeout, socket.peek(&mut buffer)).await??;
-            let len = {
-                let mut slice = &buffer[..read_bytes];
-                let header = parse(&mut slice)?;
-                if let Some((src, _)) = handle_header(header) {
-                    remote_addr = src;
-                }
-                read_bytes - slice.len()
-            };
-            // skip proxy protocol data
-            let _ = socket.read_exact(&mut buffer[..len]).await;
-        }
         Ok(Acceptor {
             socket,
             remote_addr,
@@ -886,18 +870,20 @@ impl Listener {
     }
 
     #[cfg(feature = "quic")]
-    pub async fn accept_quic(&self) -> Result<Acceptor<QuinnBiStream>> {
+    pub async fn accept_quic(&self) -> Result<Acceptor<quinn::Incoming>> {
         if let Some(endpoint) = &self.quinn_endpoint {
+            // Only dequeue the incoming connection here. The QUIC handshake
+            // and the wait for the first bidirectional stream happen per
+            // connection in `Acceptor::<quinn::Incoming>::resolve()`, bounded
+            // by `handshake_timeout`: awaiting them in this loop let a single
+            // handshake-completed connection without any stream block the
+            // whole listener (security report 2026-12, issue 2).
             let incoming =
                 endpoint.accept().await.ok_or_else(|| anyhow!("No incoming QUIC connection available"))?;
-            let conn = incoming.await?;
-            let remote_addr = conn.remote_address();
-
-            let (send, recv) = conn.accept_bi().await?;
-            let socket = QuinnBiStream::new(send, recv).with_connection(conn);
+            let remote_addr = incoming.remote_address();
 
             Ok(Acceptor {
-                socket,
+                socket: incoming,
                 remote_addr,
                 #[cfg(feature = "tls")]
                 acceptor: self.tls_acceptor.clone(),
@@ -1079,6 +1065,91 @@ where
         } else {
             None
         }
+    }
+}
+
+impl Acceptor<TcpStream> {
+    /// Completes the transport-level acceptance of a freshly accepted TCP
+    /// connection. With `proxy_protocol` enabled this reads and consumes the
+    /// PROXY header and rewrites `remote_addr` to the real client address;
+    /// the wait is bounded by `proxy_protocol_timeout` so a silent client
+    /// cannot hold the connection open indefinitely. The work lives here —
+    /// in the per-connection task — instead of inside the accept loop,
+    /// which previously let every silent connection delay all new clients
+    /// by one timeout (security report 2026-12, issue 2).
+    ///
+    /// Must be called before `tcp()` / `tls()` / `ws()` / `wss()`; on
+    /// listeners without `proxy_protocol` it is a no-op.
+    pub async fn resolve(self) -> Result<Self> {
+        if !self.cfg.proxy_protocol {
+            return Ok(self);
+        }
+        // Heap-allocated: a 64KB stack array here would be embedded in the
+        // future state machine (it lives across await points), inflating
+        // every accept future and overflowing the 1MB main-thread stack on
+        // Windows in debug builds. Vec keeps only a 24B pointer on the
+        // stack; semantics are identical for peek/read_exact.
+        let mut socket = self.socket;
+        let mut buffer = vec![0u8; usize::from(u16::MAX)];
+        let read_bytes = tokio::time::timeout(self.cfg.proxy_protocol_timeout, socket.peek(&mut buffer))
+            .await
+            .map_err(|_| crate::MqttError::ReadTimeout)??;
+        let (remote_addr, header_len) = {
+            let mut slice = &buffer[..read_bytes];
+            let header = parse(&mut slice)?;
+            // parse() consumed the header bytes: skip them even when the
+            // header carries no usable addresses (LOCAL command, Unknown).
+            let consumed = read_bytes - slice.len();
+            let src = handle_header(header).map(|(src, _)| src).unwrap_or(self.remote_addr);
+            (src, consumed)
+        };
+        if header_len > 0 {
+            // skip proxy protocol data
+            let _ = socket.read_exact(&mut buffer[..header_len]).await;
+        }
+        Ok(Acceptor {
+            socket,
+            remote_addr,
+            #[cfg(feature = "tls")]
+            acceptor: self.acceptor,
+            cfg: self.cfg,
+            typ: self.typ,
+        })
+    }
+}
+
+#[cfg(feature = "quic")]
+impl Acceptor<quinn::Incoming> {
+    /// Completes the acceptance of a dequeued QUIC connection: awaits the
+    /// QUIC handshake and then the first bidirectional stream, each bounded
+    /// by `handshake_timeout`. Both waits used to run inside the accept
+    /// loop, so one connection that finished its handshake without ever
+    /// opening a stream blocked every new client on the listener
+    /// (security report 2026-12, issue 2).
+    ///
+    /// The result feeds `quic()` like the pre-refactor `Acceptor<QuinnBiStream>`.
+    pub async fn resolve(self) -> Result<Acceptor<QuinnBiStream>> {
+        let conn = tokio::time::timeout(self.cfg.handshake_timeout, self.socket)
+            .await
+            .map_err(|_| crate::MqttError::ReadTimeout)?
+            .map_err(anyhow::Error::new)?;
+        let (send, recv) = tokio::time::timeout(self.cfg.handshake_timeout, conn.accept_bi())
+            .await
+            .map_err(|_| crate::MqttError::ReadTimeout)?
+            .map_err(anyhow::Error::new)?;
+
+        // The post-handshake remote address is authoritative; the
+        // pre-handshake one is used only for early logging.
+        let remote_addr = conn.remote_address();
+
+        Ok(Acceptor {
+            socket: QuinnBiStream::new(send, recv).with_connection(conn),
+            remote_addr,
+            #[cfg(feature = "tls")]
+            acceptor: self.acceptor,
+            cfg: self.cfg,
+            typ: self.typ,
+        })
     }
 }
 
