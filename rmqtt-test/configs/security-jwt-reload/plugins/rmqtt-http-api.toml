@@ -1,0 +1,12 @@
+##--------------------------------------------------------------------
+## rmqtt-http-api (security-jwt-reload tests)
+##
+## Bound to a fixture-owned port. NOTE: no `http_bearer_token` is set —
+## that is the plugin's shipped default and precisely the exposure the
+## report describes: the config-reload endpoint is callable by anyone who
+## can reach the listener.
+##--------------------------------------------------------------------
+
+max_row_limit = 10_000
+http_laddr = "127.0.0.1:6081"
+http_request_log = false

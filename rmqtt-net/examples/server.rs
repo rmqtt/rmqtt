@@ -61,6 +61,13 @@ async fn main() -> Result<()> {
                 Ok(a) => {
                     tokio::spawn(async move {
                         log::info!("tcp {:?}", a.remote_addr);
+                        let a = match a.resolve().await {
+                            Ok(a) => a,
+                            Err(e) => {
+                                log::warn!("Failed to resolve TCP connection, {e}");
+                                return;
+                            }
+                        };
                         let d = match a.tcp() {
                             Ok(d) => d,
                             Err(e) => {
@@ -99,6 +106,13 @@ async fn main() -> Result<()> {
                 Ok(acceptor) => {
                     tokio::spawn(async move {
                         log::info!("tls {:?}", acceptor.remote_addr);
+                        let acceptor = match acceptor.resolve().await {
+                            Ok(a) => a,
+                            Err(e) => {
+                                log::warn!("Failed to resolve TLS connection, {e}");
+                                return;
+                            }
+                        };
                         let d = match acceptor.tls().await {
                             Ok(d) => d,
                             Err(e) => {
@@ -137,6 +151,13 @@ async fn main() -> Result<()> {
                 Ok(acceptor) => {
                     tokio::spawn(async move {
                         log::info!("ws {:?}", acceptor.remote_addr);
+                        let acceptor = match acceptor.resolve().await {
+                            Ok(a) => a,
+                            Err(e) => {
+                                log::warn!("Failed to resolve WebSocket connection, {e}");
+                                return;
+                            }
+                        };
                         let d = match acceptor.ws().await {
                             Ok(d) => d,
                             Err(e) => {
@@ -175,6 +196,13 @@ async fn main() -> Result<()> {
                 Ok(acceptor) => {
                     tokio::spawn(async move {
                         log::info!("wss {:?}", acceptor.remote_addr);
+                        let acceptor = match acceptor.resolve().await {
+                            Ok(a) => a,
+                            Err(e) => {
+                                log::warn!("Failed to resolve WebSocket(TLS) connection, {e}");
+                                return;
+                            }
+                        };
                         let d = match acceptor.wss().await {
                             Ok(d) => d,
                             Err(e) => {
@@ -213,6 +241,13 @@ async fn main() -> Result<()> {
                 Ok(acceptor) => {
                     tokio::spawn(async move {
                         log::info!("quic {:?}", acceptor.remote_addr);
+                        let acceptor = match acceptor.resolve().await {
+                            Ok(a) => a,
+                            Err(e) => {
+                                log::warn!("Failed to resolve QUIC connection, {e}");
+                                return;
+                            }
+                        };
                         let d = match acceptor.quic().await {
                             Ok(d) => d,
                             Err(e) => {

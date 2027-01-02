@@ -235,6 +235,18 @@ async fn listen_tcp(scx: ServerContext, l: &Listener, lid: ListenerId) {
                     let remote_addr = accept.remote_addr;
                     log::debug!("TCP connection from {remote_addr}");
 
+                    // Per-connection pre-handshake work (PROXY header for TCP
+                    // listeners, QUIC handshake + first stream for QUIC), bounded
+                    // by its timeout: the accept loop above must never wait on
+                    // the peer (security report 2026-12, issue 2).
+                    let accept = match accept.resolve().await {
+                        Ok(a) => a,
+                        Err(e) => {
+                            log::debug!("TCP pre-handshake error: {e}, from: {remote_addr}");
+                            return;
+                        }
+                    };
+
                     let stream = match accept.tcp() {
                         Ok(s) => s,
                         Err(e) => {
@@ -288,6 +300,18 @@ async fn listen_tls(scx: ServerContext, l: &Listener, lid: ListenerId) {
                     let remote_addr = accept.remote_addr;
                     log::debug!("TLS connection from {remote_addr}");
 
+                    // Per-connection pre-handshake work (PROXY header for TCP
+                    // listeners, QUIC handshake + first stream for QUIC), bounded
+                    // by its timeout: the accept loop above must never wait on
+                    // the peer (security report 2026-12, issue 2).
+                    let accept = match accept.resolve().await {
+                        Ok(a) => a,
+                        Err(e) => {
+                            log::debug!("TLS pre-handshake error: {e}, from: {remote_addr}");
+                            return;
+                        }
+                    };
+
                     let stream = match accept.tls().await {
                         Ok(s) => s,
                         Err(e) => {
@@ -335,6 +359,18 @@ async fn listen_ws(scx: ServerContext, l: &Listener, lid: ListenerId) {
                     // Extract before `accept.ws()` consumes the acceptor.
                     let remote_addr = accept.remote_addr;
                     log::debug!("WebSocket connection from {remote_addr}");
+
+                    // Per-connection pre-handshake work (PROXY header for TCP
+                    // listeners, QUIC handshake + first stream for QUIC), bounded
+                    // by its timeout: the accept loop above must never wait on
+                    // the peer (security report 2026-12, issue 2).
+                    let accept = match accept.resolve().await {
+                        Ok(a) => a,
+                        Err(e) => {
+                            log::debug!("WebSocket pre-handshake error: {e}, from: {remote_addr}");
+                            return;
+                        }
+                    };
 
                     let stream = match accept.ws().await {
                         Ok(s) => s,
@@ -384,6 +420,18 @@ async fn listen_wss(scx: ServerContext, l: &Listener, lid: ListenerId) {
                     let remote_addr = accept.remote_addr;
                     log::debug!("WSS connection from {remote_addr}");
 
+                    // Per-connection pre-handshake work (PROXY header for TCP
+                    // listeners, QUIC handshake + first stream for QUIC), bounded
+                    // by its timeout: the accept loop above must never wait on
+                    // the peer (security report 2026-12, issue 2).
+                    let accept = match accept.resolve().await {
+                        Ok(a) => a,
+                        Err(e) => {
+                            log::debug!("WSS pre-handshake error: {e}, from: {remote_addr}");
+                            return;
+                        }
+                    };
+
                     let stream = match accept.wss().await {
                         Ok(s) => s,
                         Err(e) => {
@@ -431,6 +479,18 @@ async fn listen_quic(scx: ServerContext, l: &Listener, lid: ListenerId) {
                     // Extract before `accept.quic()` consumes the acceptor.
                     let remote_addr = accept.remote_addr;
                     log::debug!("QUIC connection from {remote_addr}");
+
+                    // Per-connection pre-handshake work (PROXY header for TCP
+                    // listeners, QUIC handshake + first stream for QUIC), bounded
+                    // by its timeout: the accept loop above must never wait on
+                    // the peer (security report 2026-12, issue 2).
+                    let accept = match accept.resolve().await {
+                        Ok(a) => a,
+                        Err(e) => {
+                            log::debug!("QUIC pre-handshake error: {e}, from: {remote_addr}");
+                            return;
+                        }
+                    };
 
                     let stream = match accept.quic().await {
                         Ok(s) => s,

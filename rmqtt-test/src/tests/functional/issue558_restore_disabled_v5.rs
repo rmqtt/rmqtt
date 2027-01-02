@@ -1,12 +1,22 @@
-//! GitHub issue #558 — `reauthorize_on_restore = false` escape hatch
+//! GitHub issue #558 — `reauthorize_on_restore = false` escape hatch (startup only)
 //!
-//! `issue558_restore_disabled_v5` verifies that turning restore-time
-//! re-authorization off (`configs/issue558-restore-disabled`, same sled store
-//! and MQTT port as the granted fixture) really restores the legacy behavior:
-//! a persisted shared subscription whose grant was removed before the restart
-//! still receives 4/4, while the revoked rule set is live (fresh SUBSCRIBE
-//! answered 0x80). With the default `reauthorize_on_restore = true` the same
-//! flow is pinned to 0/4 by `issue558_expected_restored_shared_member_denied_v5`.
+//! `issue558_restore_disabled_v5` pins down what the switch still does now that
+//! resume-time re-checks run through the full `ClientSubscribeCheckAcl` hook
+//! chain (D4-C): turning restore-time re-authorization off
+//! (`configs/issue558-restore-disabled`, same sled store and MQTT port as the
+//! granted fixture) skips only the startup-time re-authentication /
+//! subscription re-check, so the broker starts normally with the stored
+//! session intact. It does **not** keep a revoked subscription alive across a
+//! reconnect: when bob reconnects, the core D4-C chain re-checks the persisted
+//! `$share/g/...` subscription against the live revoked rules (`rmqtt-acl`,
+//! `0x80`), resets the old session and answers `session_present = 0`, so bob
+//! receives 0/4 while the control alice still receives 4/4 and a fresh
+//! SUBSCRIBE from bob is refused `0x80`. With the default
+//! `reauthorize_on_restore = true` the same flow is reset at startup by
+//! `issue558_expected_restored_shared_member_denied_v5` (`session_present = 0`
+//! there too); the switch only changes *when* the re-authentication runs.
+//! The historical case name (`..._keeps_stale_member_v5`) is kept for
+//! traceability; the assertions below pin the post-D4-C behaviour.
 
 use std::time::{Duration, Instant};
 
@@ -160,9 +170,12 @@ impl TestCase for Issue558ReauthDisabledKeepsStaleMemberV5Test {
             switch_to(ctx, "issue558-restore-disabled").await?;
             tokio::time::sleep(Duration::from_millis(500)).await;
 
-            // ---- Phase 3: bob resumes with session_present = 1; fresh
-            // SUBSCRIBE is refused (rules are live), but the stale restored
-            // subscription must still deliver because the switch is off.
+            // ---- Phase 3: bob reconnects. The startup switch only skipped
+            // restore-time re-authorization; the reconnect still runs the full
+            // D4-C hook chain, which rejects the stale shared subscription and
+            // resets the old session (session_present = 0, bob receives 0/4),
+            // while a fresh SUBSCRIBE is refused 0x80 by the live revoked
+            // rules and alice keeps receiving 4/4.
             let mut bob2 = connect_persistent(BROKER_ADDR, &bob_id, "bob", timeout).await?;
             let session_present = bob2.connack().session_present;
             let fresh = single_status(&bob2.subscribe(&shared, QoS::AtLeastOnce).await?)?;
@@ -198,16 +211,21 @@ impl TestCase for Issue558ReauthDisabledKeepsStaleMemberV5Test {
             if alice_count != MSG_COUNT {
                 bail!("control broken: alice got {alice_count}/{MSG_COUNT}");
             }
-            if !session_present {
-                bail!("control broken: session_present = 0, the restore path never ran");
+            if session_present {
+                bail!(
+                    "reauthorize_on_restore = false kept the stale session across reconnect: \
+                     session_present = 1, expected 0 (the reconnect D4-C hook chain must still \
+                     reject the revoked subscription)"
+                );
             }
             if fresh != SubscribeAckReason::UnspecifiedError {
                 bail!("control broken: fresh bob shared SUBSCRIBE answered {fresh:?}, expected 0x80");
             }
-            if bob_count != MSG_COUNT {
+            if bob_count != 0 {
                 bail!(
-                    "reauthorize_on_restore = false did not restore legacy behavior: bob received \
-                     {bob_count}/{MSG_COUNT}, expected {MSG_COUNT}/{MSG_COUNT} with pruning disabled"
+                    "reauthorize_on_restore = false still delivered to the stale member: bob \
+                     received {bob_count}/{MSG_COUNT}, expected 0/{MSG_COUNT} (the reconnect \
+                     D4-C hook chain resets the old session)"
                 );
             }
             Ok(())

@@ -2159,6 +2159,11 @@ pub struct _Session {
     pub auth_info: Option<AuthInfo>,
     pub extra_attrs: Arc<RwLock<ExtraAttrs>>,
     pub scx: ServerContext,
+    /// Detached probe handle (`Session::new_acl_probe`): not counted in
+    /// `scx.sessions`, owns no session-manager state, and dropping it must not
+    /// run `on_drop()` (which would e.g. delete a persisted session under
+    /// `rmqtt-session-storage`).
+    detached: bool,
 }
 
 impl Deref for _Session {
@@ -2171,6 +2176,9 @@ impl Deref for _Session {
 
 impl Drop for _Session {
     fn drop(&mut self) {
+        if self.detached {
+            return;
+        }
         // #[cfg(feature = "stats")]
         self.scx.sessions.dec();
         let id = self.id.clone();
@@ -2560,7 +2568,71 @@ impl Session {
             )
             .await?;
         let extra_attrs = Arc::new(RwLock::new(ExtraAttrs::new()));
-        Ok(Self(Arc::new(_Session { inner: session_like, id, fitter, auth_info, extra_attrs, scx })))
+        Ok(Self(Arc::new(_Session {
+            inner: session_like,
+            id,
+            fitter,
+            auth_info,
+            extra_attrs,
+            scx,
+            detached: false,
+        })))
+    }
+
+    /// Build a **detached** session handle used only to evaluate
+    /// session-scoped hooks before the real session exists (resume-time
+    /// `ClientSubscribeCheckAcl` re-check in `v3.rs` / `v5.rs`).
+    ///
+    /// Mirrors the metadata of the session that is about to be created
+    /// (`id` / `conn_info` / `auth_info` / `superuser` / `session_present` /
+    /// `fitter`) so chain handlers see the same view as for a live
+    /// SUBSCRIBE, but:
+    ///
+    /// * it does not increment `scx.sessions`;
+    /// * it bypasses `SessionManager::create` — no persistence, no storage
+    ///   writes, no `last_id` cleanup;
+    /// * its `Drop` does not call `on_drop()`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_acl_probe(
+        id: Id,
+        scx: ServerContext,
+        listen_cfg: ListenerConfig,
+        fitter: FitterType,
+        auth_info: Option<AuthInfo>,
+        conn_info: ConnectInfoType,
+        created_at: TimestampMillis,
+        session_present: bool,
+        superuser: bool,
+    ) -> Self {
+        let retry = listen_cfg.message_retry_interval.as_millis() as TimestampMillis;
+        let expiry = listen_cfg.message_expiry_interval.as_millis() as TimestampMillis;
+        let max_inflight = fitter.max_inflight().get() as usize;
+        let connected_at = timestamp_millis();
+        let inner = DefaultSession::new(
+            id.clone(),
+            scx.clone(),
+            listen_cfg,
+            SessionSubs::new(),
+            Arc::new(MessageQueue::new(0)),
+            Arc::new(RwLock::new(OutInflight::new(max_inflight, retry, expiry))),
+            conn_info,
+            created_at,
+            connected_at,
+            session_present,
+            superuser,
+            true, // `connected`: same flag the real session is created with
+            None,
+        );
+        let extra_attrs = Arc::new(RwLock::new(ExtraAttrs::new()));
+        Self(Arc::new(_Session {
+            inner: Arc::new(inner),
+            id,
+            fitter,
+            auth_info,
+            extra_attrs,
+            scx,
+            detached: true,
+        }))
     }
 
     /// Whether the state of this session may be resumed by a later connection

@@ -1,0 +1,17 @@
+## Chain terminal for the security fixtures (production-style fail-closed).
+##
+## `rmqtt-acl` runs at priority 10, after rmqtt-auth-http (100) and
+## rmqtt-auth-jwt (50). When a carried rule set abstains (`subscribe_acl`
+## returns `None`), or the auth-http per-request ACL endpoint answers
+## "ignore", this plugin decides:
+##
+## * `b/#` is explicitly allowed, proving the core abstains instead of
+##   hard-denying an uncovered request;
+## * `["deny", "all"]` is the production terminal rule (the repository
+##   default is `["allow", "all"]`) and refuses everything else.
+priority = 10
+
+rules = [
+    ["allow", "all", "subscribe", ["b/#"]],
+    ["deny", "all"],
+]

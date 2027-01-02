@@ -131,6 +131,8 @@ allow
 
 Starting from *RMQTT* version 0.8.0, you can set an optional `acl` field in the response body to specify client permissions. For more details, please refer to the [Access Control List (ACL)](./perm-list.md).
 
+Subscription authorization judges filters rather than topic names: an `allow` rule must cover the whole requested filter (for example `a/+` does not authorize `a/#`), a `deny` rule refuses any intersecting requested filter, and a request that matches nothing or is not covered is left undecided to the rest of the authentication chain (an `http_acl_req` response of `ignore` likewise continues). When this plugin is enabled, set `rmqtt-acl`'s final rule to `["deny", "all"]` so undecided requests are refused (fail-closed). See [Access Control List (ACL)](./perm-list.md) for details.
+
 Starting from *RMQTT* version 0.8.0, you can set an optional `expire_at` field in the response body to specify the client's authentication expiration time and force the client to disconnect for reauthentication. The value should be a Unix timestamp (in seconds).
 
 
@@ -206,6 +208,8 @@ You can use the following placeholders in the authentication request, and RMQTT 
 - %C：Client certificate Common Name
 - %D：Client certificate subject distinguished name
 - %F：Client certificate SHA-256 fingerprint, lowercase hex without separators
+
+All placeholders in request parameters (`http_auth_req.params` and `http_acl_req.params`) are expanded in a single left-to-right pass: a substituted client value is appended verbatim and is never scanned for placeholders again. For example, a username `dev1%A` expands `%u` to the literal `dev1%A` and does not become `dev11` (subscribe) or `dev12` (publish) in an ACL request.
 
 The three certificate placeholders are only populated when the listener
 requests a client certificate (`cross_certificate = true`; `client_ca_certs`

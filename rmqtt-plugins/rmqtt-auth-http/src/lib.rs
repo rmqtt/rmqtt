@@ -397,26 +397,32 @@ impl AuthHandler {
         let cert_common_name = cert.and_then(|c| c.common_name.as_deref()).unwrap_or("");
         let cert_subject = cert.map(|c| c.subject.as_str()).unwrap_or("");
         let cert_fingerprint = cert.and_then(|c| c.fingerprint_sha256.as_deref()).unwrap_or("");
+        let protocol_str = protocol.map(|p| itoa::Buffer::new().format(p).to_string());
+        let acl_type_str = sub_or_pub.as_ref().map(|(t, _)| t.as_str());
+        let topic_str = sub_or_pub.as_ref().map(|(_, topic)| topic.as_ref());
+
+        // Placeholder table for the single-pass expansion below. %A/%t keep
+        // the old behavior of expanding to an empty string when there is no
+        // ACL context; %r stays literal when the protocol is unknown.
+        let mut map: Vec<(char, &str)> = Vec::with_capacity(11);
+        map.extend([
+            ('u', username),
+            ('c', client_id),
+            ('a', &remote_addr),
+            ('N', listener),
+            ('P', password.as_ref()),
+            ('C', cert_common_name),
+            ('D', cert_subject),
+            ('F', cert_fingerprint),
+        ]);
+        if let Some(protocol_str) = &protocol_str {
+            map.push(('r', protocol_str));
+        }
+        map.push(('A', acl_type_str.unwrap_or("")));
+        map.push(('t', topic_str.unwrap_or("")));
+
         for v in params.values_mut() {
-            *v = v.replace("%u", username);
-            *v = v.replace("%c", client_id);
-            *v = v.replace("%a", &remote_addr);
-            *v = v.replace("%N", listener);
-            *v = v.replace("%P", &password);
-            *v = v.replace("%C", cert_common_name);
-            *v = v.replace("%D", cert_subject);
-            *v = v.replace("%F", cert_fingerprint);
-            if let Some(protocol) = protocol {
-                let mut buffer = itoa::Buffer::new();
-                *v = v.replace("%r", buffer.format(protocol));
-            }
-            if let Some((ref acl_type, topic)) = sub_or_pub {
-                *v = v.replace("%A", acl_type.as_str());
-                *v = v.replace("%t", topic);
-            } else {
-                *v = v.replace("%A", "");
-                *v = v.replace("%t", "");
-            }
+            *v = expand_placeholders(v, &map);
         }
         Ok(())
     }
@@ -737,6 +743,32 @@ fn new_reqwest_client() -> Result<reqwest::Client> {
         .map_err(|e| anyhow!(e))
 }
 
+/// Expands `%X` placeholders in a single left-to-right pass: once a
+/// placeholder is replaced, its value is appended verbatim and never
+/// re-scanned. Sequential `str::replace` re-scanned earlier replacements,
+/// so a username like `dev1%A` authenticated as `dev1` was ACL-authorized
+/// as `dev11`/`dev12` — authorization under another user's identity
+/// (security report 2026-12, issue 4).
+fn expand_placeholders(template: &str, map: &[(char, &str)]) -> String {
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            let key = bytes[i + 1] as char;
+            if let Some((_, replacement)) = map.iter().find(|(k, _)| *k == key) {
+                out.push_str(replacement);
+                i += 2;
+                continue;
+            }
+        }
+        let ch = template[i..].chars().next().expect("index within template");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,5 +832,101 @@ mod tests {
     fn placeholder_does_not_disturb_other_placeholders() {
         let id = id(8884, Some("203.0.113.7:51000"));
         assert_eq!(render("%u|%c|%a|%N|%r", &id, "proxy/tls"), "u1|c1|203.0.113.7|proxy/tls|4");
+    }
+
+    /// Security report 2026-12, issue 4: values that themselves contain a
+    /// placeholder-looking suffix (`dev1%A`) must stay literal — sequential
+    /// replace re-expanded them into `dev11`/`dev12`, authorizing the
+    /// client under another user's identity.
+    #[test]
+    fn placeholder_values_are_never_reexpanded() {
+        let custom = Id::new(
+            1,
+            1883,
+            Some(SocketAddr::from(([0, 0, 0, 0], 1883))),
+            Some("10.0.0.1:5000".parse().unwrap()),
+            ClientId::from("c1%u"),
+            Some(UserName::from("dev1%A")),
+        );
+        let mut params = HashMap::default();
+        params.insert("u".to_owned(), "%u".to_owned());
+        params.insert("c".to_owned(), "%c".to_owned());
+        params.insert("value_with_marker".to_owned(), "%u".to_owned());
+        params.insert("template_with_marker".to_owned(), "dev1%A".to_owned());
+        params.insert("user_in_topic".to_owned(), "%u/%t".to_owned());
+        AuthHandler::replaces(
+            &mut params,
+            &custom,
+            None,
+            Some(4),
+            Some((ACLType::Sub, &TopicName::from("a/b"))),
+            None,
+            "external",
+        )
+        .unwrap();
+        assert_eq!(params["u"], "dev1%A", "the `%A` inside the username must stay literal");
+        assert_eq!(params["c"], "c1%u", "the `%u` inside the client id must stay literal");
+        assert_eq!(
+            params["value_with_marker"], "dev1%A",
+            "the `%A` inside the username VALUE must stay literal"
+        );
+        assert_eq!(
+            params["user_in_topic"], "dev1%A/a/b",
+            "the username value's `%A` must stay literal even inside a template"
+        );
+        assert_eq!(
+            params["template_with_marker"],
+            "dev11",
+            "a server-side TEMPLATE containing a literal `%A` is expanded by design -              only values must never be re-scanned"
+        );
+    }
+
+    /// The `%A`/`%t` empty-fallback and the `%r` literal-when-unknown
+    /// behaviors are preserved by the single-pass expansion.
+    #[test]
+    fn acl_and_protocol_fallbacks_are_preserved() {
+        let custom = Id::new(
+            1,
+            1883,
+            Some(SocketAddr::from(([0, 0, 0, 0], 1883))),
+            Some("10.0.0.1:5000".parse().unwrap()),
+            ClientId::from("c1"),
+            Some(UserName::from("dev1")),
+        );
+        let mut params = HashMap::default();
+        params.insert("no_ctx".to_owned(), "u=%u A=%A t=%t".to_owned());
+        AuthHandler::replaces(&mut params, &custom, None, None, None, None, "external").unwrap();
+        assert_eq!(params["no_ctx"], "u=dev1 A= t=");
+
+        params.clear();
+        params.insert("with_ctx".to_owned(), "A=%A t=%t".to_owned());
+        AuthHandler::replaces(
+            &mut params,
+            &custom,
+            None,
+            None,
+            Some((ACLType::Pub, &TopicName::from("t/1"))),
+            None,
+            "external",
+        )
+        .unwrap();
+        assert_eq!(params["with_ctx"], "A=2 t=t/1");
+    }
+
+    /// Multibyte text around placeholders must survive the byte-wise scan.
+    #[test]
+    fn multibyte_text_is_preserved() {
+        let custom = Id::new(
+            1,
+            1883,
+            Some(SocketAddr::from(([0, 0, 0, 0], 1883))),
+            Some("10.0.0.1:5000".parse().unwrap()),
+            ClientId::from("c1"),
+            Some(UserName::from("u1")),
+        );
+        let mut params = HashMap::default();
+        params.insert("cn".to_owned(), "用户%u的连接".to_owned());
+        AuthHandler::replaces(&mut params, &custom, None, None, None, None, "external").unwrap();
+        assert_eq!(params["cn"], "用户u1的连接");
     }
 }

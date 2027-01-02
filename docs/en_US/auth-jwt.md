@@ -29,6 +29,8 @@ and issue a JWT for legitimate clients. The client will then use the issued JWT 
 If the JWT contains an `acl` field, *RMQTT* will enforce access control for the client based on the permissions specified 
 in that field. For more details, please refer to the [Access Control List (ACL)](./perm-list.md).
 
+Subscription authorization judges filters rather than topic names: an `allow` rule must cover the whole requested filter (for example `a/+` does not authorize `a/#`), a `deny` rule refuses any intersecting requested filter, and a request that matches nothing or is not covered is left undecided to the rest of the authentication chain — when a custom authentication plugin is enabled, set `rmqtt-acl`'s final rule to `["deny", "all"]` so undecided requests are refused (fail-closed). See [Access Control List (ACL)](./perm-list.md) for details.
+
 #### Plugins:
 
 ```bash
@@ -136,6 +138,12 @@ Configure the following options:
  * Add custom claims checks(validate_claims): Users need to add keys and corresponding values in the Claim and Expected 
    Value fields, supporting the use of placeholders such as ${clientid}, ${username}, ${protocol}, and ${ipaddr}. The 
    key is used to look up the corresponding Claim in the JWT, while the value is compared against the actual value of the Claim.
+ * Placeholder expansion(validate_claims): `${...}` placeholders are expanded in a single left-to-right pass; a replaced client
+   value is appended verbatim and is never expanded again (for example a username that literally is `${clientid}x` stays as-is).
+ * Key validation and hot reload: both startup and config reload (`PUT /api/v1/plugins/{node}/rmqtt-auth-jwt/config/reload`)
+   read the configuration and initialize the decoding key. An empty `hmac_secret`, an invalid Base64 secret with `hmac_base64 = true`,
+   and a missing, empty or non-PEM `public_key` are all rejected (an empty HMAC key accepts forged tokens). A startup failure fails
+   plugin loading; a failed reload keeps the previous configuration and key.
 
 
 By default, this plugin is not enabled. To activate it, you must add the `rmqtt-auth-jwt` entry to the

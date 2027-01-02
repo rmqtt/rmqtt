@@ -84,9 +84,18 @@ pub type Result<T> = anyhow::Result<T, Error>;
 ## `Listener` — 连接接受
 
 ```rust
-listener.accept().await? -> Acceptor<S>
-listener.accept_quic().await? -> Acceptor<QuinnBiStream>  // #[cfg(feature = "quic")]
+listener.accept().await? -> Acceptor<TcpStream>
+listener.accept_quic().await? -> Acceptor<quinn::Incoming>  // #[cfg(feature = "quic")]
 listener.local_addr() -> Result<SocketAddr>
+```
+
+`accept()` / `accept_quic()` 绝不在接受循环中等待对端：所有连接前置工作（TCP 监听的
+PROXY 头解析、QUIC 的握手与首条双向流）都在每连接任务内的 `Acceptor::resolve()` 中完成，
+分别受 `proxy_protocol_timeout` / `handshake_timeout` 约束——静默客户端因此不可能阻塞
+接受循环（2026-12 安全报告问题 2）。升级方法前必须在每连接任务中调用 `resolve()`：
+```rust
+acceptor.resolve().await? // TcpStream：消费 PROXY 头（未启用时为 no-op）
+                          // quinn::Incoming：完成握手 + accept_bi -> Acceptor<QuinnBiStream>
 ```
 
 协议升级方法（消耗 `self`）：

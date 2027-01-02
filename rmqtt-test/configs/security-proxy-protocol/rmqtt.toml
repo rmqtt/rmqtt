@@ -1,0 +1,83 @@
+##--------------------------------------------------------------------
+## rmqttd config — external security report 2026-12, issue 2 (proxy part):
+## with `proxy_protocol = true` the PROXY-header peek runs INSIDE the
+## listener accept loop, so every silent TCP connection (connected but
+## sending nothing) stalls all new clients for the whole
+## `proxy_protocol_timeout` (default 5s) plus the retry sleep.
+##
+## Ports: MQTT 1946 / gRPC 5445.
+##--------------------------------------------------------------------
+
+##--------------------------------------------------------------------
+## Task
+##--------------------------------------------------------------------
+task.exec_workers = 2000
+task.exec_queue_max = 300_000
+
+##--------------------------------------------------------------------
+## Node
+##--------------------------------------------------------------------
+node.id = 1
+node.busy.check_enable = false
+node.busy.update_interval = "2s"
+node.busy.loadavg = 80.0
+node.busy.cpuloadavg = 90.0
+node.busy.handshaking = 0
+
+##--------------------------------------------------------------------
+## Log
+##--------------------------------------------------------------------
+log.to = "console"
+log.level = "info"
+log.dir = "@@LOG_DIR@@"
+log.file = "security-proxy-protocol.log"
+
+##--------------------------------------------------------------------
+## Plugins (none — anonymous access, pure transport-level behaviour)
+##--------------------------------------------------------------------
+plugins.dir = "@@PLUGINS_DIR@@"
+plugins.default_startups = []
+plugins.disabled_default_startups = [
+    "rmqtt-acl",
+    "rmqtt-counter",
+    "rmqtt-http-api",
+    "rmqtt-retainer",
+    "rmqtt-web-hook",
+    "rmqtt-sys-topic",
+]
+
+##--------------------------------------------------------------------
+## RPC
+##--------------------------------------------------------------------
+rpc.server_addr = "0.0.0.0:5445"
+rpc.server_workers = 4
+rpc.batch_size = 128
+rpc.client_concurrency_limit = 128
+rpc.client_timeout = "5s"
+
+##--------------------------------------------------------------------
+## Listener (external TCP only, PROXY protocol enabled)
+##--------------------------------------------------------------------
+listener.tcp.external.addr = "127.0.0.1:1946"
+listener.tcp.external.workers = 8
+listener.tcp.external.max_connections = 1024000
+listener.tcp.external.max_handshaking_limit = 500
+listener.tcp.external.handshake_timeout = "30s"
+listener.tcp.external.max_packet_size = "1MB"
+listener.tcp.external.backlog = 1024
+listener.tcp.external.allow_anonymous = true
+listener.tcp.external.session_expiry_interval = "2h"
+
+# The setting under test: the accept loop must parse the PROXY header
+# per connection (bounded by proxy_protocol_timeout), never blocking
+# the acceptance of other connections.
+listener.tcp.external.proxy_protocol = true
+
+##--------------------------------------------------------------------
+## Other listeners — all disabled (would clash with other suites)
+##--------------------------------------------------------------------
+listener.tcp.internal.enable = false
+listener.tls.external.enable = false
+listener.ws.external.enable = false
+listener.wss.external.enable = false
+listener.quic.external.enable = false

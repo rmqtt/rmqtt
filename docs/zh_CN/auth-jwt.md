@@ -22,6 +22,8 @@ JWT 进行用户认证。
 
 如果 JWT 中包含 acl 字段，*RMQTT* 将根据该字段指定的权限对客户端进行访问控制。 详情请参考 [权限列表（ACL）](./perm-list.md)。
 
+订阅授权按过滤器关系判定：`allow` 规则必须覆盖整个请求过滤器（例如 `a/+` 不授权 `a/#`），`deny` 规则对与请求过滤器相交的订阅拒绝，未命中或未被覆盖的请求判定为未决并继续执行认证链——启用自定义认证插件时请将 `rmqtt-acl` 末条规则设为 `["deny", "all"]`，使未决请求被拒绝（fail-closed）。详见 [权限列表（ACL）](./perm-list.md)。
+
 #### 插件：
 
 ```bash
@@ -123,6 +125,11 @@ validate_claims.exp = true
  * 过期后断开连接(disconnect_if_expiry)：配置是否在 JWT 过期后断开客户端连接，默认未启用。
  * 添加自定义的 Claims 检查(validate_claims): 用户需要在 Claim 和 Expected Value 分别添加键和对应的值，支持使用 ${clientid}、${username}、
    ${protocol}、${ipaddr} 占位符。其中键用于查找 JWT 中对应的 Claim，值则用于与 Claim 的实际值进行比较。
+ * 占位符展开(validate_claims)：`${...}` 占位符按从左到右**单遍**展开，被替换进来的客户端字段值原样拼接，不会再被当作占位符二次展开
+   （例如用户名恰为 `${clientid}x` 时按字面保留）。
+ * 密钥校验与热重载：插件启动与配置热重载（`PUT /api/v1/plugins/{node}/rmqtt-auth-jwt/config/reload`）都会重新读取配置并初始化解码密钥。
+   `hmac_secret` 为空、`hmac_base64 = true` 时 Base64 非法、`public_key` 文件缺失/为空/不是合法 RSA/EC/EdDSA PEM 都会报错
+   （空 HMAC 密钥会接受伪造令牌，因此被拒绝）；启动期失败则插件加载失败，热重载失败则保留上一份配置与密钥。
 
 
 默认情况下并没有启动此插件，如果要开启此插件，必须在主配置文件“rmqtt.toml”中的“plugins.default_startups”配置中添加“rmqtt-auth-jwt”项，如：

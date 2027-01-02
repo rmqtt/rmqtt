@@ -27,7 +27,9 @@ storage.redis-cluster.prefix = "session-{node}"
 ##Only the backend operation timeout can be overridden here.
 
 ##─── Restore-time re-authorization ────────────────────────────────────────
-## Escape hatch: disable restore-time re-authorization (legacy behavior).
+## Startup-only switch: skip restore-time re-authentication / subscription
+## re-check. A reconnect still runs the core D4-C hook chain, which refuses a
+## revoked persisted subscription and resets the old session.
 reauthorize_on_restore = false
 
 ##Backend storage operation timeout. If a storage call (Sled/Redis)

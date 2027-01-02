@@ -295,6 +295,13 @@ fn build_suites(opt: &Opt) -> Vec<TestSuite> {
         suites.push(build_bridge_config_reject_suite());
     }
 
+    // External security report (2026-12): the cases spawn their own brokers
+    // on fixture-owned ports (MQTT 1943-1949 / gRPC 5443-5448 / HTTP 6081),
+    // so they stay in the default full run (see `build_security_audit_suite`).
+    if should_run("security_audit", opt) {
+        suites.push(build_security_audit_suite());
+    }
+
     // Circuit-breaker window cost (issue #547). These cases need neither a
     // broker nor a port: they drive the production Tower layer in-process and
     // time it, so they are kept out of the default full run — a timing case
@@ -1047,6 +1054,60 @@ fn build_bridge_config_reject_suite() -> TestSuite {
     suite
 }
 
+/// External security report (2026-12): regression cases for the five
+/// reported issues. Every case in this suite manages its own broker on
+/// fixture-owned ports (MQTT 1943-1949 / gRPC 5443-5448 / HTTP 6081), so it
+/// coexists with the shared-broker suites and stays in the default full run.
+/// The issue-5 flow-control case lives in `functional_v5` (shared broker).
+///
+/// While a reported defect is unfixed its cases are RED on purpose (same
+/// convention as `bridge_egress_mqtt`); they turn green once the fix lands.
+fn build_security_audit_suite() -> TestSuite {
+    use tests::functional::security_auth_http_placeholder_expansion::*;
+    use tests::functional::security_auth_http_subscribe_wildcard::*;
+    use tests::functional::security_jwt_reload_decoding_key::*;
+    use tests::functional::security_jwt_subscribe_wildcard::*;
+    use tests::functional::security_listener_accept_block::*;
+
+    let mut suite = TestSuite::new("security_audit");
+    // Issue 1: rmqtt-auth-jwt config reload drops the initialized key.
+    suite.add(SecurityJwtReloadValidTokenStillAcceptedTest);
+    suite.add(SecurityJwtReloadEmptySecretTokenRejectedTest);
+    // Issue 2: silent connections stall the QUIC / proxy-protocol accept
+    // loops; a silent plain-TCP connection is never reaped.
+    suite.add(SecurityQuicSilentConnDoesNotBlockListenerTest);
+    suite.add(SecurityProxySilentConnDoesNotBlockListenerTest);
+    suite.add(SecuritySilentConnClosedWithinHandshakeTimeoutTest);
+    // Issue 3: core Rule::subscribe_hit wildcard escalation (JWT claim rules).
+    suite.add(SecurityJwtRulePlusDoesNotGrantHashTest);
+    suite.add(SecurityJwtDenyRuleCatchesUnlistedTopicsTest);
+    suite.add(SecurityJwtRuleHashGrantsPlusTest);
+    // Issue 3, deny-intersection gap: a deny rule must reject a request
+    // whose topic set intersects the denied set.
+    suite.add(SecurityJwtDenyRuleIntersectsRequestedHashTest);
+    // Issue 3, same two defects on the auth-http ACL-response rule path.
+    suite.add(SecurityAuthHttpRulePlusDoesNotGrantHashTest);
+    suite.add(SecurityAuthHttpDenyRuleCatchesUnlistedTopicsTest);
+    suite.add(SecurityAuthHttpDenyRuleIntersectsRequestedHashTest);
+    // Issue 3, allow-only rules: an uncovered request must abstain (`None`) and
+    // fall through to the chain terminal (`rmqtt-acl` `["deny", "all"]`), while
+    // a terminal allow for `b/#` proves the pass-through is not hard-denied.
+    suite.add(SecurityJwtAllowOnlyFallsBackToAclTerminalTest);
+    suite.add(SecurityAuthHttpAllowOnlyFallsBackToAclTerminalTest);
+    // Issue 3, resume path (#558 D4-C): the persisted subscriptions of a
+    // resumed session are re-checked through the full ACL hook chain, so a
+    // narrowed token / rule set plus `rmqtt-acl` `["deny", "all"]` resets the
+    // old session (v3 JWT / v5 auth-http).
+    suite.add(SecurityJwtResumeNarrowedTokenUsesHookChainTest);
+    suite.add(SecurityAuthHttpResumeNarrowedRulesUsesHookChainTest);
+    // Issue 4: auth-http placeholder double expansion authorizes another user.
+    suite.add(SecurityAuthHttpPlaceholderSubscribeEscalationTest);
+    suite.add(SecurityAuthHttpPlaceholderPublishEscalationTest);
+    suite.add(SecurityAuthHttpLegitServiceAccountControlTest);
+    suite.add(SecurityAuthHttpPlainUserDeniedControlTest);
+    suite
+}
+
 /// Circuit-breaker window-cost suite (issue #547) — run in isolation with
 /// `--suites issue547`.
 ///
@@ -1226,6 +1287,7 @@ fn build_functional_v5_suite() -> TestSuite {
     use tests::functional::retain_sub_id_v5::*;
     use tests::functional::retain_unavailable_v5::*;
     use tests::functional::retain_v5::*;
+    use tests::functional::security_resume_receive_max_underflow_v5::*;
     use tests::functional::server_disconnect_v5::*;
     use tests::functional::server_keepalive_v5::*;
     use tests::functional::session_storage_clean_start_v5::*;
@@ -1342,6 +1404,9 @@ fn build_functional_v5_suite() -> TestSuite {
     suite.add(SessionStorageCleanStart1PersistentSessionTest);
     // PUBREL resume packet-id collision (designs/pubrel-resume-inflight-id-collision.md)
     suite.add(Qos2PubrelResumeCollisionTest);
+    // External security report (2026-12), issue 5: resuming with a Receive
+    // Maximum below the number of owed PUBRELs underflows has_credit.
+    suite.add(SecurityResumeReceiveMaxUnderflowV5Test);
     // --- MQTT v5.0 spec coverage additions ---
     // CONNECT negative / boundary / auth
     suite.add(ConnectV5SessionPresentFreshTest);

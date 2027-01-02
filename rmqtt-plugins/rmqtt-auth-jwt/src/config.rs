@@ -80,22 +80,41 @@ impl PluginConfig {
     pub(crate) fn init_decoding_key(&mut self) -> Result<()> {
         match &self.encrypt {
             JWTEncrypt::HmacBased => {
+                // Refuse an empty secret: HMAC verification with a zero-length
+                // key succeeds for attacker-forged tokens (security report
+                // 2026-12, issue 1). A non-empty base64 secret always decodes
+                // to at least one byte, so checking the string suffices for
+                // both modes.
+                if self.hmac_secret.is_empty() {
+                    return Err(anyhow::anyhow!(
+                        "hmac_secret is empty: JWT verification with an empty HMAC key accepts forged tokens, refusing to initialize"
+                    ));
+                }
                 self.decoded_key = if self.hmac_base64 {
-                    DecodingKey::from_base64_secret(&self.hmac_secret).map_err(anyhow::Error::new)?
+                    DecodingKey::from_base64_secret(&self.hmac_secret)
+                        .map_err(|e| anyhow::anyhow!("invalid base64 encoded hmac_secret: {e}"))?
                 } else {
                     DecodingKey::from_secret(self.hmac_secret.as_bytes())
                 };
             }
             JWTEncrypt::PublicKey => {
-                self.decoded_key = if let Ok(key) =
-                    DecodingKey::from_rsa_pem(&std::fs::read(&self.public_key)?)
-                {
-                    key
-                } else if let Ok(key) = DecodingKey::from_ec_pem(&std::fs::read(&self.public_key)?) {
-                    key
-                } else {
-                    DecodingKey::from_ed_pem(&std::fs::read(&self.public_key)?).map_err(anyhow::Error::new)?
-                };
+                // Read the file once and report the exact source of failure
+                // instead of silently falling through three parse attempts.
+                let pem = std::fs::read(&self.public_key).map_err(|e| {
+                    anyhow::anyhow!("failed to read public_key file '{}': {e}", self.public_key)
+                })?;
+                if pem.is_empty() {
+                    return Err(anyhow::anyhow!("public_key file '{}' is empty", self.public_key));
+                }
+                self.decoded_key = DecodingKey::from_rsa_pem(&pem)
+                    .or_else(|_| DecodingKey::from_ec_pem(&pem))
+                    .or_else(|_| DecodingKey::from_ed_pem(&pem))
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "public_key file '{}' is not a valid RSA/EC/EdDSA PEM: {e}",
+                            self.public_key
+                        )
+                    })?;
             }
         }
         Ok(())
@@ -322,4 +341,77 @@ fn parse(name: &str, val: &serde_json::Value) -> (ValidateExpEnable, ValidateNbf
         }
     }
     (false, false, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a config the same way `read_config` does: deserialize a
+    /// document that omits the skipped `decoded_key` field.
+    fn parse_cfg(json: &str) -> PluginConfig {
+        serde_json::from_str(json).expect("valid plugin config")
+    }
+
+    fn hmac_cfg(secret: &str, base64: bool) -> PluginConfig {
+        parse_cfg(&format!(
+            r#"{{"encrypt":"hmac-based","hmac_secret":"{secret}","hmac_base64":{base64},"public_key":""}}"#
+        ))
+    }
+
+    /// Security report 2026-12, issue 1: an empty HMAC secret yields a
+    /// zero-length verification key, which accepts attacker-forged tokens
+    /// (ring accepts empty HMAC keys). Initialization must refuse it.
+    #[test]
+    fn init_decoding_key_rejects_empty_hmac_secret() {
+        let mut cfg = hmac_cfg("", false);
+        let err = cfg.init_decoding_key().expect_err("empty hmac_secret must be rejected");
+        assert!(err.to_string().contains("hmac_secret is empty"), "unexpected error: {err}");
+    }
+
+    /// Same refusal for the base64 mode; a malformed base64 string must
+    /// also fail with an explicit error instead of being silently ignored.
+    #[test]
+    fn init_decoding_key_rejects_empty_and_invalid_base64_secret() {
+        let mut empty = hmac_cfg("", true);
+        let err = empty.init_decoding_key().expect_err("empty base64 hmac_secret must be rejected");
+        assert!(err.to_string().contains("hmac_secret is empty"), "unexpected error: {err}");
+
+        let mut invalid = hmac_cfg("not-base64!!", true);
+        let err = invalid.init_decoding_key().expect_err("malformed base64 hmac_secret must be rejected");
+        assert!(err.to_string().contains("invalid base64"), "unexpected error: {err}");
+    }
+
+    /// Valid secrets (plain and base64) still initialize: the hardening
+    /// must not break legitimate deployments.
+    #[test]
+    fn init_decoding_key_accepts_valid_hmac_secrets() {
+        let mut plain = hmac_cfg("rmqttsecret", false);
+        plain.init_decoding_key().expect("plain secret must initialize");
+
+        let mut b64 = hmac_cfg("cm1xdHRzZWNyZXQ=", true); // base64("rmqttsecret")
+        b64.init_decoding_key().expect("base64 secret must initialize");
+    }
+
+    /// PublicKey mode: a missing file and a non-PEM file must fail with an
+    /// explicit error (previously the failures surfaced as bare IO errors
+    /// or were retried through three silent parse attempts).
+    #[test]
+    fn init_decoding_key_public_key_failures_are_explicit() {
+        let mut missing = parse_cfg(
+            r#"{"encrypt":"public-key","hmac_base64":false,"public_key":"Z:/nonexistent/key.pem"}"#,
+        );
+        let err = missing.init_decoding_key().expect_err("missing public_key must be rejected");
+        assert!(err.to_string().contains("failed to read public_key file"), "unexpected error: {err}");
+
+        let dir = std::env::temp_dir().join("rmqtt-auth-jwt-test-not-pem.pem");
+        std::fs::write(&dir, b"not a pem at all").expect("write temp file");
+        let mut invalid = parse_cfg(&format!(
+            r#"{{"encrypt":"public-key","hmac_base64":false,"public_key":"{}"}}"#,
+            dir.to_string_lossy().replace('\\', "/")
+        ));
+        let err = invalid.init_decoding_key().expect_err("non-PEM public_key must be rejected");
+        assert!(err.to_string().contains("not a valid RSA/EC/EdDSA PEM"), "unexpected error: {err}");
+        let _ = std::fs::remove_file(&dir);
+    }
 }
